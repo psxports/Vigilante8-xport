@@ -1,3 +1,4 @@
+#include "game_diagnostics.h"
 #include "psx.h"
 #include "xport.h"
 #include "xport_trace.h"
@@ -20,12 +21,12 @@ uint32 sub_80022E38(uint32 object);
 uint32 sub_8002F998(uint32 object, uint32 incoming_sp, uint32 incoming_ra);
 uint32 sub_8002D82C(uint32 object, uint32 update);
 void sub_80042F5C(uint32 object);
-void sub_8002EFE0(uint32 object, uint32 player_state);
-void sub_8002D494(uint32 object, uint32 player_state);
-void sub_8002D054(uint32 object);
-void sub_8002D44C(uint32 object);
-void sub_800129E8(uint32 player, const char *message);
-void sub_80020890(uint32 object, uint32 mode);
+uint32 sub_8002EFE0(uint32 object, uint32 player_state);
+uint32 sub_8002D494(uint32 object, uint32 player_state);
+uint32 sub_8002D054(uint32 object, uint32 incoming_s1);
+uint32 sub_8002D44C(uint32 object);
+uint32 sub_800129E8(uint32 player, const char *message);
+uint32 sub_80020890(uint32 object, uint32 mode);
 uint32 sub_800447E8(uint32 channel, uint32 sound, uint32 mode, uint32 position);
 uint32 sub_800446DC(uint32 position);
 void xport_mips_overflow_exception(uint32 pc);
@@ -389,25 +390,48 @@ void sub_800439B8(uint32 matrix, uint32 x, uint32 y, uint32 z)
 {
     uint32 a, b, c, d, e, first, second, third, negative_z;
     FUNCTION_MARKER(0x800439B8u, "SLUS_005.10");
-    a = r_u32(matrix); b = r_u32(matrix + 4u); c = r_u32(matrix + 8u);
-    d = r_u32(matrix + 12u); e = r_u32(matrix + 16u);
-    xport_gte_write_control(0u, a); xport_gte_write_control(1u, b);
-    xport_gte_write_control(2u, c); xport_gte_write_control(3u, d); xport_gte_write_control(4u, e);
-    xport_gte_write_data(9u, 4096u); xport_gte_write_data(10u, z);
+    a = r_u32(matrix);
+    b = r_u32(matrix + 4u);
+    c = r_u32(matrix + 8u);
+    d = r_u32(matrix + 12u);
+    e = r_u32(matrix + 16u);
+    xport_gte_write_control(0u, a);
+    xport_gte_write_control(1u, b);
+    xport_gte_write_control(2u, c);
+    xport_gte_write_control(3u, d);
+    xport_gte_write_control(4u, e);
+    xport_gte_write_data(9u, 4096u);
+    xport_gte_write_data(10u, z);
     xport_gte_write_data(11u, native2_negate(y, 0x800439ECu));
     negative_z = native2_negate(z, 0x800439F4u);
     xport_gte_mvmva(0x49E012u);
-    first = xport_gte_read_data(9u); second = xport_gte_read_data(10u); third = xport_gte_read_data(11u);
-    xport_gte_write_data(9u, negative_z); xport_gte_write_data(10u, 4096u); xport_gte_write_data(11u, x);
+    first = xport_gte_read_data(9u);
+    second = xport_gte_read_data(10u);
+    third = xport_gte_read_data(11u);
+    xport_gte_write_data(9u, negative_z);
+    xport_gte_write_data(10u, 4096u);
+    xport_gte_write_data(11u, x);
     xport_gte_mvmva(0x49E012u);
-    w_u16(matrix, first); w_u16(matrix + 6u, second); w_u16(matrix + 12u, third);
+    w_u16(matrix, first);
+    w_u16(matrix + 6u, second);
+    w_u16(matrix + 12u, third);
     a = native2_negate(x, 0x80043A28u);
-    first = xport_gte_read_data(9u); second = xport_gte_read_data(10u); third = xport_gte_read_data(11u);
-    xport_gte_write_data(9u, y); xport_gte_write_data(10u, a); xport_gte_write_data(11u, 4096u);
+    first = xport_gte_read_data(9u);
+    second = xport_gte_read_data(10u);
+    third = xport_gte_read_data(11u);
+    xport_gte_write_data(9u, y);
+    xport_gte_write_data(10u, a);
+    xport_gte_write_data(11u, 4096u);
     xport_gte_mvmva(0x49E012u);
-    w_u16(matrix + 2u, first); w_u16(matrix + 8u, second); w_u16(matrix + 14u, third);
-    first = xport_gte_read_data(9u); second = xport_gte_read_data(10u); third = xport_gte_read_data(11u);
-    w_u16(matrix + 4u, first); w_u16(matrix + 10u, second); w_u16(matrix + 16u, third);
+    w_u16(matrix + 2u, first);
+    w_u16(matrix + 8u, second);
+    w_u16(matrix + 14u, third);
+    first = xport_gte_read_data(9u);
+    second = xport_gte_read_data(10u);
+    third = xport_gte_read_data(11u);
+    w_u16(matrix + 4u, first);
+    w_u16(matrix + 10u, second);
+    w_u16(matrix + 16u, third);
 }
 
 uint32 sub_80023940(uint32 object)
@@ -420,193 +444,206 @@ uint32 sub_80023940(uint32 object)
     target = r_u32(0x800104E0u + 4u * kind);
     switch (target)
     {
-    case 0x80023978u: return sub_80022D54(object);
-    case 0x80023988u: return sub_8002305C(object);
-    case 0x80023998u: return sub_8002346C(object);
-    case 0x800239A8u: return sub_80022E38(object);
-    case 0x800239B0u: return target;
-    default:
-        /* TODO Translate execution at an unknown modified dispatch target */
-        fprintf(stderr, "Unresolved 80023940 dispatch target=%08X kind=%u\n", target, kind);
-        abort();
+        case 0x80023978u:
+            return sub_80022D54(object);
+        case 0x80023988u:
+            return sub_8002305C(object);
+        case 0x80023998u:
+            return sub_8002346C(object);
+        case 0x800239A8u:
+            return sub_80022E38(object);
+        case 0x800239B0u:
+            return target;
+        default:
+            /* TODO Translate execution at an unknown modified dispatch target */
+            V8_DEBUG_FPRINTF(stderr, "Unresolved 80023940 dispatch target=%08X kind=%u\n", target, kind);
+            abort();
     }
+}
+
+static sint32 vehicle_message_argument(void *context, PsxFormatArgumentKind kind, PsxFormatArgument *argument)
+{
+    uint32 *state = context;
+    if (state[1] != 0 || kind != PSX_FORMAT_SIGNED_WORD)
+        return 0;
+    state[1] = 1;
+    argument->value = state[0];
+    return 1;
+}
+
+static void vehicle_message(char *message, uint32 count)
+{
+    static const char expected[] = "%i x WHAMMY!";
+    uint32 i, arguments[2] = {count, 0};
+    for (i = 0; i < sizeof(expected); ++i)
+        if (r_u8(0x80065738 + i) != (uint8)expected[i])
+        {
+            V8_DEBUG_FPRINTF(stderr, "Unsupported modified vehicle message format\n");
+            abort();
+        }
+    for (i = 0; i < 3; ++i)
+        if (r_u32(0x80065214 + i * 4) != 0)
+        {
+            V8_DEBUG_FPRINTF(stderr, "Unsupported modified vehicle message defaults\n");
+            abort();
+        }
+    (void)psx_format_arguments(xport_host_ref(message), xport_guest_ref(0x80065738), xport_guest_ref(0x80065214), vehicle_message_argument, arguments);
 }
 
 uint32 sub_8002E2BC(uint32 object, uint32 reason, uint32 update)
 {
-    uint32 sprintfPSX(uint32 destination, uint32 format, uint32 value);
-    const uint32 gp = 0x80065304u;
+    uint32 v8_native_terrain_call3(uint32 callback, uint32 object, uint32 mode, uint32 value);
+    const uint32 gp = 0x80065304;
     uint32 surface, player_state, flags, first, second, third, channel, kind;
     uint32 count, timer, value, previous, current, target, player;
-    uint32 frame, registers[32] = {0u};
-    char *message;
-    FUNCTION_MARKER(0x8002E2BCu, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(104u);
-    message = (char *)psx_addr(frame + 16u, 64u);
-    if (reason == 2u)
+    char message[64];
+    FUNCTION_MARKER(0x8002E2BC, "SLUS_005.10");
+    if (reason == 2)
     {
-        sub_8002F998(object, frame, 0x8002E5BCu);
-        xport_guest_frame_release(frame, 104u);
-        return 0u;
+        sub_8002F998(object, 0, 0x8002E5BC);
+        return 0;
     }
-    if (reason == 3u)
+    if (reason == 3)
     {
         value = sub_8002D82C(object, update);
-        xport_guest_frame_release(frame, 104u);
         return value;
     }
-    if (reason == 4u)
+    if (reason == 4)
     {
-        sub_80042F5C(object + 192u);
-        xport_guest_frame_release(frame, 104u);
-        return 0u;
+        sub_80042F5C(object + 192);
+        return 0;
     }
-    if (reason != 0u)
+    if (reason != 0)
     {
-        xport_guest_frame_release(frame, 104u);
-        return 0u;
+        return 0;
     }
-    if (r_s16(object + 6u) < 0)
+    if (r_s16(object + 6) < 0)
     {
-        first = r_u32(object + 36u);
-        second = r_u32(object + 44u);
+        first = r_u32(object + 36);
+        second = r_u32(object + 44);
         surface = sub_800255F4(first, second);
-        player_state = 0x80065C28u + 24u * ~(uint32)r_s16(object + 6u);
-        if (r_s16(surface + 22u) == 7)
+        player_state = 0x80065C28 + 24 * ~(uint32)r_s16(object + 6);
+        if (r_s16(surface + 22) == 7)
         {
-            first = r_u32(object + 128u);
-            second = r_u32(object + 132u);
-            third = r_u32(object + 136u);
-            w_u32(object + 128u, 0u - first);
-            w_u32(object + 132u, 0u - second);
-            w_u32(object + 136u, 0u - third);
+            first = r_u32(object + 128);
+            second = r_u32(object + 132);
+            third = r_u32(object + 136);
+            w_u32(object + 128, 0 - first);
+            w_u32(object + 132, 0 - second);
+            w_u32(object + 136, 0 - third);
         }
         flags = r_u32(object);
-        if ((flags & 0x200000u) == 0u)
+        if ((flags & 0x200000) == 0)
         {
-            channel = r_u8(object + 211u);
-            if (channel != 0u)
+            channel = r_u8(object + 211);
+            if (channel != 0)
             {
                 sub_800441C8(channel, channel);
-                w_u8(object + 210u, 0u);
-                w_u8(object + 211u, 0u);
+                w_u8(object + 210, 0);
+                w_u8(object + 211, 0);
             }
         }
         else
         {
-            kind = (uint32)r_s16(surface + 24u);
-            current = r_u8(object + 210u);
+            kind = r_s16(surface + 24);
+            current = r_u8(object + 210);
             if (kind != current)
             {
-                channel = r_u8(object + 211u);
+                channel = r_u8(object + 211);
                 sub_800441C8(channel, current);
-                kind = r_u8(surface + 24u);
-                w_u8(object + 210u, kind);
-                if (kind != 0u)
+                kind = r_u8(surface + 24);
+                w_u8(object + 210, kind);
+                if (kind != 0)
                 {
-                    target = r_u32(gp + 0x730u);
-                    registers[2] = target;
-                    registers[4] = object;
-                    registers[5] = 11u;
-                    registers[6] = surface;
-                    registers[16] = object;
-                    registers[17] = surface;
-                    registers[18] = object + 164u;
-                    registers[19] = player_state;
-                    registers[20] = update;
-                    registers[28] = gp;
-                    registers[29] = frame;
-                    registers[31] = 0x8002E414u;
-                    value = xport_guest_call_known_registers(target, registers, 0xB01F0075u);
+                    target = r_u32(gp + 0x730);
+                    value = v8_native_terrain_call3(target, object, 11, surface);
                 }
                 else
-                    value = 0u;
-                w_u8(object + 211u, value);
+                    value = 0;
+                w_u8(object + 211, value);
             }
         }
         sub_8002EFE0(object, player_state);
         sub_8002D494(object, player_state);
-        if (update != 0u)
-            sub_8002D054(object);
+        if (update != 0)
+            (void)sub_8002D054(object, surface);
     }
     else
     {
-        count = r_u16(object + 176u);
-        if (count == 0u)
+        count = r_u16(object + 176);
+        if (count == 0)
             sub_80023940(object);
         else
         {
-            count = (count - 1u) & 0xFFFFu;
-            w_u16(object + 176u, count);
-            if (count == 0u)
+            count = (count - 1) & 0xFFFF;
+            w_u16(object + 176, count);
+            if (count == 0)
             {
-                channel = (uint32)r_s8(object + 5u);
-                value = r_u32(gp + 0x5F8u);
-                sub_800447E8(channel, value, 31u, object + 36u);
+                channel = r_s8(object + 5);
+                value = r_u32(gp + 0x5F8);
+                sub_800447E8(channel, value, 31, object + 36);
                 flags = r_u32(object);
-                w_u8(object + 5u, 0u);
-                w_u32(object, flags & 0xF7FFFFFFu);
+                w_u8(object + 5, 0);
+                w_u32(object, flags & 0xF7FFFFFF);
             }
-            else if (update != 0u)
+            else if (update != 0)
             {
-                value = sub_800446DC(object + 36u);
-                channel = (uint32)r_s8(object + 5u);
+                value = sub_800446DC(object + 36);
+                channel = r_s8(object + 5);
                 sub_80044574(channel, value, value);
             }
         }
     }
-    timer = r_u8(object + 182u);
-    if (timer != 0u)
+    timer = r_u8(object + 182);
+    if (timer != 0)
     {
-        timer = (timer - 1u) & 0xFFu;
-        w_u8(object + 182u, timer);
-        if (timer == 0u && r_u8(object + 185u) != 0u)
+        timer = (timer - 1) & 0xFF;
+        w_u8(object + 182, timer);
+        if (timer == 0 && r_u8(object + 185) != 0)
         {
-            if (r_s16(object + 6u) < 0)
+            if (r_s16(object + 6) < 0)
             {
-                count = r_u8(object + 185u);
-                (void)sprintfPSX(frame + 16u, 0x80065738u, count);
-                if (r_u32(gp + 16u) != 0u)
-                    player = 0u - (uint32)r_s16(object + 6u);
+                count = r_u8(object + 185);
+                vehicle_message(message, count);
+                if (r_u32(gp + 16) != 0)
+                    player = 0 - (uint32)r_s16(object + 6);
                 else
-                    player = 0u;
+                    player = 0;
                 sub_800129E8(player, message);
                 sub_8002D44C(object);
             }
-            previous = r_u8(object + 186u);
-            current = r_u8(object + 185u);
-            w_u8(object + 182u, 30u);
-            w_u8(object + 185u, 0u);
-            w_u8(object + 186u, previous + current);
+            previous = r_u8(object + 186);
+            current = r_u8(object + 185);
+            w_u8(object + 182, 30);
+            w_u8(object + 185, 0);
+            w_u8(object + 186, previous + current);
         }
     }
-    if (update != 0u)
+    if (update != 0)
     {
         flags = r_u32(object);
-        value = flags & 0xFFFE7FFFu;
-        if ((flags & 0x10000u) != 0u)
-            value |= 0x8000u;
+        value = flags & 0xFFFE7FFF;
+        if ((flags & 0x10000) != 0)
+            value |= 0x8000;
         w_u32(object, value);
     }
-    if (r_s16(object + 6u) != 0)
-        sub_80020890(object, 0u);
+    if (r_s16(object + 6) != 0)
+        sub_80020890(object, 0);
     else
-        sub_8002F998(object, frame, 0x8002E5BCu);
-    xport_guest_frame_release(frame, 104u);
-    return 0u;
+        sub_8002F998(object, 0, 0x8002E5BC);
+    return 0;
 }
 
 void sub_8003E598(uint32 object, uint32 owner)
 {
-    uint32 cursor, opcode, i, first = 1u, frame, result;
+    uint32 cursor, opcode, i, first = 1u, result;
+    uint32 bounds[6] = {0};
     uint32 a, b, c, d;
     sint32 value, bound, x, z;
     FUNCTION_MARKER(0x8003E598u, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(48u);
     cursor = r_u32(object + 92u);
     if (cursor == 0u)
     {
-        xport_guest_frame_release(frame, 48u);
         return;
     }
     opcode = r_u16(cursor);
@@ -621,14 +658,14 @@ void sub_8003E598(uint32 object, uint32 owner)
                 b = r_u32(cursor + 8u);
                 c = r_u32(cursor + 12u);
                 d = r_u32(cursor + 16u);
-                w_u32(frame + 16u, a);
-                w_u32(frame + 20u, b);
-                w_u32(frame + 24u, c);
-                w_u32(frame + 28u, d);
+                bounds[0] = a;
+                bounds[1] = b;
+                bounds[2] = c;
+                bounds[3] = d;
                 a = r_u32(cursor + 20u);
                 b = r_u32(cursor + 24u);
-                w_u32(frame + 32u, a);
-                w_u32(frame + 36u, b);
+                bounds[4] = a;
+                bounds[5] = b;
                 first = 0u;
             }
             else
@@ -636,9 +673,9 @@ void sub_8003E598(uint32 object, uint32 owner)
                 for (i = 0u; i < 6u; ++i)
                 {
                     value = r_s32(cursor + 4u + 4u * i);
-                    bound = r_s32(frame + 16u + 4u * i);
+                    bound = (sint32)bounds[i];
                     if (i < 3u ? value < bound : bound < value)
-                        w_u32(frame + 16u + 4u * i, (uint32)value);
+                        bounds[i] = value;
                 }
             }
             cursor += 28u;
@@ -650,9 +687,13 @@ void sub_8003E598(uint32 object, uint32 owner)
             opcode = r_u16(cursor);
         }
     }
-    x = r_s32(frame + 28u);
-    z = r_s32(frame + 36u);
+    x = (sint32)bounds[3];
+    z = (sint32)bounds[5];
     result = sub_8003E254(owner, x, z);
     w_u32(object + 112u, result);
-    xport_guest_frame_release(frame, 48u);
+}
+
+void v8_native_vehicle_message(char *message, uint32 count)
+{
+    vehicle_message(message, count);
 }

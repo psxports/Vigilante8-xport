@@ -1,3 +1,4 @@
+#include "game_diagnostics.h"
 #include "psx.h"
 #include "xport.h"
 #include "xport_trace.h"
@@ -20,7 +21,7 @@ static void v8_bios_card_irq_initializer(void)
 
 sint32 v8_native_load_bios_image(void)
 {
-    const char *path = "../tools/duckstation/data/user/bios/ps-30e.bin";
+    const char *path = "BOOT/PS-30E.BIN";
     const char *identity = "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09";
     char digest[65];
     size_t file_size, read_size;
@@ -30,13 +31,13 @@ sint32 v8_native_load_bios_image(void)
         read_size != sizeof(v8_bios_image) ||
         !xport_journal_file_sha256(path, digest) || strcmp(digest, identity) != 0)
     {
-        fprintf(stderr, "V8: configured BIOS image is missing or differs from its reviewed identity\n");
+        V8_DEBUG_FPRINTF(stderr, "V8: configured BIOS image is missing or differs from its reviewed identity\n");
         return 0;
     }
     if (!xport_guest_copy(xport_guest_ref(0xA0000500u),
                           xport_host_ref(v8_bios_image + 0x10000u), 0x8BF0u))
     {
-        fprintf(stderr, "V8: cannot initialize the reviewed BIOS kernel RAM payload\n");
+        V8_DEBUG_FPRINTF(stderr, "V8: cannot initialize the reviewed BIOS kernel RAM payload\n");
         return 0;
     }
     xport_memory_bind_bios(v8_bios_image, sizeof(v8_bios_image));
@@ -53,7 +54,7 @@ static uint32 v8_bios_device_callback(uint32 target)
 {
     if (target == 0xBFC06FDCu)
         return 0u;
-    fprintf(stderr, "V8: pending native BIOS device callback %08X\n", target);
+    V8_DEBUG_FPRINTF(stderr, "V8: pending native BIOS device callback %08X\n", target);
     abort();
 }
 
@@ -173,7 +174,7 @@ static uint32 v8_bios_open(uint32 path, uint32 mode)
 static void v8_bios_write_post(uint32 value)
 {
     uint32 index;
-    fprintf(stderr, "V8: BIOS device POST %u\n", value & 255u);
+    V8_DEBUG_FPRINTF(stderr, "V8: BIOS device POST %u\n", value & 255u);
     for (index = 0u; index < 4u; ++index)
         w_u32(0x863Cu, 0u);
 }
@@ -183,7 +184,7 @@ uint32 v8_native_bios_initialize_devices(uint32 boot_choice)
     uint32 index, result;
     if (boot_choice != 0u)
     {
-        fprintf(stderr, "V8: pending original BIOS serial TTY boot choice %u\n", boot_choice);
+        V8_DEBUG_FPRINTF(stderr, "V8: pending original BIOS serial TTY boot choice %u\n", boot_choice);
         abort();
     }
     w_u32(0x8908u, boot_choice);
@@ -264,13 +265,13 @@ uint32 v8_native_bios_card_load_wait(uint32 channel)
                 return 1u;
             if (r_u32(0xA0009F90u) == 1u)
             {
-                fprintf(stderr, "V8: pending full BIOS card format BFC0B170 channel=%08X\n", channel);
+                V8_DEBUG_FPRINTF(stderr, "V8: pending full BIOS card format BFC0B170 channel=%08X\n", channel);
                 abort();
             }
         }
         else if (event == 3u)
         {
-            fprintf(stderr, "V8: pending full BIOS new-card directory load BFC08B3C channel=%08X\n", channel);
+            V8_DEBUG_FPRINTF(stderr, "V8: pending full BIOS new-card directory load BFC08B3C channel=%08X\n", channel);
             abort();
         }
         else

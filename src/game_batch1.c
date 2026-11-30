@@ -1,3 +1,5 @@
+#include "batch.h"
+#include "game_diagnostics.h"
 #include "psx.h"
 #include <stdio.h>
 #include "psx_gpu.h"
@@ -18,9 +20,9 @@ uint32 sub_80055634(uint32 *registers);
 uint32 chkRC2wait(uint32 *registers);
 uint32 sub_80052544(uint32 address);
 uint32 sub_800541D8(uint32 *registers);
-uint32 sub_80054240(uint32 *registers);
+uint32 sub_80054240(uint32 *registers, uint32 incoming_s3);
 uint32 sub_800544D0(uint32 *registers);
-uint32 sub_800546E4(uint32 *registers);
+uint32 sub_800546E4(uint32 *registers, uint32 incoming_s3);
 uint32 sub_80011CCC(void);
 uint32 PadGetStatePSX(uint32 port);
 void PadSetActPSX(uint32 port, uint32 actuator, uint32 length);
@@ -57,7 +59,7 @@ uint32 sub_800541D8(uint32 *registers)
     return 1u;
 }
 
-uint32 sub_80054240(uint32 *registers)
+uint32 sub_80054240(uint32 *registers, uint32 incoming_s3)
 {
     uint32 mode, bound, value, base, cursor;
     FUNCTION_MARKER(0x80054240u, "SLUS_005.10");
@@ -108,7 +110,7 @@ uint32 sub_80054240(uint32 *registers)
         base = r_u32(0x80065290u);
         registers[0] <<= 4u;
         registers[0] = base + registers[0];
-        (void)sub_800546E4(registers);
+        (void)sub_800546E4(registers, incoming_s3);
         cursor = r_u32(0x8006529Cu);
         bound = r_u32(0x800652B0u);
     }
@@ -201,7 +203,7 @@ uint32 sub_800544D0(uint32 *registers)
     return 1u;
 }
 
-uint32 sub_800546E4(uint32 *registers)
+uint32 sub_800546E4(uint32 *registers, uint32 incoming_s3)
 {
     uint32 stage, target, value;
     FUNCTION_MARKER(0x800546E4u, "SLUS_005.10");
@@ -209,7 +211,27 @@ uint32 sub_800546E4(uint32 *registers)
     stage = r_u32(registers[1]);
     target = r_u32(0x800652E0u + (stage << 2u));
     w_u32(registers[1], stage + 1u);
-    value = xport_guest_call4_with_registers(target, registers);
+    switch (target)
+    {
+        case 0x800555F4u:
+            value = sub_800555F4(registers);
+            break;
+        case 0x80055634u:
+            value = sub_80055634(registers);
+            break;
+        case 0x8005570Cu:
+            value = sub_8005570C(registers);
+            break;
+        case 0x800557CCu:
+            value = sub_800557CC(registers);
+            break;
+        case 0x80055858u:
+            value = sub_80055858(registers, incoming_s3);
+            break;
+        default:
+            abort();
+            return 0u;
+    }
     registers[0] = value;
     if ((sint32)registers[0] < 0)
     {
@@ -271,8 +293,12 @@ sint32 sub_800547AC(uint32 *registers)
         w_u8(state + 0x45u, 1u);
         w_u8(destination, (uint8)~command);
         control = r_u32(0x800652C0u);
-        while ((r_u16(control + 4u) & 1u) == 0u) {}
-        while (chkRC2wait(registers) == 0u) {}
+        while ((r_u16(control + 4u) & 1u) == 0u)
+        {
+        }
+        while (chkRC2wait(registers) == 0u)
+        {
+        }
         control = r_u32(0x800652C0u);
         w_u8(control, (uint8)~command);
         return (sint32)captured;
@@ -289,7 +315,9 @@ sint32 sub_800547AC(uint32 *registers)
     w_u32(0x800A4F0Cu, 0x1AEu);
     w_u32(0x800A4F08u, value);
     if ((status & 2u) == 0u)
-        while ((r_u16(control + 4u) & 2u) == 0u) {}
+        while ((r_u16(control + 4u) & 2u) == 0u)
+        {
+        }
     control = r_u32(0x800652C0u);
     status = r_u32(0x800652BCu);
     captured = r_u8(control);
@@ -408,7 +436,9 @@ sint32 sub_80054984(uint32 *registers)
     if ((value >> 4) == 8u && r_u8(state + 0x44u) >= 9u)
         mode = 0x22u;
     control = r_u32(0x800652C0u);
-    while ((r_u16(control + 4u) & 2u) == 0u) {}
+    while ((r_u16(control + 4u) & 2u) == 0u)
+    {
+    }
     registers[0] = 0x190u;
     setRC2wait(registers[0]);
     control = r_u32(0x800652C0u);
@@ -453,7 +483,9 @@ sint32 sub_80054984(uint32 *registers)
     {
         registers[0] = 0x3Cu;
         setRC2wait(registers[0]);
-        while (chkRC2wait(registers) == 0u) {}
+        while (chkRC2wait(registers) == 0u)
+        {
+        }
     }
     control = r_u32(0x800652C0u);
     w_u8(control, (uint8)command);
@@ -711,118 +743,87 @@ uint32 sub_80054C48(uint32 *registers)
 uint32 sub_80011CCC(void)
 {
     uint32 index, source, destination, end, a, b, c, d;
-    uint32 actor, port, state, active, intensity, decay, delay;
-    FUNCTION_MARKER(0x80011CCCu, "SLUS_005.10");
-    index = (r_u8(0x80065905u) + 1u) & 7u;
-    w_u8(0x80065905u, (uint8)index);
-    source = 0x80066458u;
-    destination = 0x8006ECB8u + 68u * index;
-    end = source + 0x40u;
-    /* Both bases and the 68-byte stride prove every copied address aligned */
-    if (((destination | source) & 3u) != 0u)
+    uint32 actor, port, state;
+    uint8 active_count, intensity, decay, delay;
+    FUNCTION_MARKER(0x80011CCC, "SLUS_005.10");
+    index = (r_u8(0x80065905) + 1) & 7;
+    w_u8(0x80065905, index);
+    source = 0x80066458;
+    destination = 0x8006ECB8 + 68 * index;
+    end = source + 0x40;
+    /* fixed word-aligned bases and 68-byte ring stride */
+    do
     {
-        do
-        {
-            a = r_u32(source + 0u);
-            a = r_u32(source + 0u);
-            b = r_u32(source + 4u);
-            b = r_u32(source + 4u);
-            c = r_u32(source + 8u);
-            c = r_u32(source + 8u);
-            d = r_u32(source + 12u);
-            d = r_u32(source + 12u);
-            w_u32(destination + 0u, a);
-            w_u32(destination + 0u, a);
-            w_u32(destination + 4u, b);
-            w_u32(destination + 4u, b);
-            w_u32(destination + 8u, c);
-            w_u32(destination + 8u, c);
-            w_u32(destination + 12u, d);
-            w_u32(destination + 12u, d);
-            source += 16u;
-            destination += 16u;
-        } while (source != end);
-    }
-    else
-    {
-        do
-        {
-            a = r_u32(source + 0u);
-            b = r_u32(source + 4u);
-            c = r_u32(source + 8u);
-            d = r_u32(source + 12u);
-            w_u32(destination + 0u, a);
-            w_u32(destination + 4u, b);
-            w_u32(destination + 8u, c);
-            w_u32(destination + 12u, d);
-            source += 16u;
-            destination += 16u;
-        } while (source != end);
-    }
+        a = r_u32(source);
+        b = r_u32(source + 4);
+        c = r_u32(source + 8);
+        d = r_u32(source + 12);
+        w_u32(destination, a);
+        w_u32(destination + 4, b);
+        w_u32(destination + 8, c);
+        w_u32(destination + 12, d);
+        source += 16;
+        destination += 16;
+    } while (source != end);
+    /* retain both aligned accesses of the final ULW/USW pairs */
     a = r_u32(source);
     a = r_u32(source);
     w_u32(destination, a);
     w_u32(destination, a);
-    index = 0u;
-    actor = 0x80065940u;
+    index = 0;
+    actor = 0x80065940;
     do
     {
         port = index << 4;
         state = PadGetStatePSX(port);
-        if (state == 2u)
-            w_u8(actor + 2u, 1u);
+        if (state == 2)
+            w_u8(actor + 2, 1);
         else if ((sint32)state < 3)
         {
-            if (state == 1u)
+            if (state == 1)
             {
-                w_u8(actor + 2u, 0u);
-                PadSetActPSX(port, actor, 2u);
+                w_u8(actor + 2, 0);
+                PadSetActPSX(port, actor, 2);
             }
         }
-        else if (state == 6u)
+        else if (state == 6)
         {
-            if (r_u8(actor + 2u) == 0u)
+            if (r_u8(actor + 2) == 0)
             {
-                if (PadSetActAlignPSX(port, 0x80056864u) != 0u)
-                    w_u8(actor + 2u, 2u);
+                if (PadSetActAlignPSX(port, 0x80056864) != 0)
+                    w_u8(actor + 2, 2);
             }
         }
-        if (r_u8(actor + 3u) != 0u)
+        if (r_u8(actor + 3) != 0)
         {
-            active = r_u8(actor + 4u);
-            intensity = r_u8(actor + 5u);
-            active = active != 0u;
-            w_u8(actor + 1u, (uint8)intensity);
-            w_u8(actor, (uint8)active);
-            if (active != 0u)
+            active_count = r_u8(actor + 4);
+            intensity = r_u8(actor + 5);
+            w_u8(actor + 1, intensity);
+            w_u8(actor, active_count != 0);
+            if (active_count != 0)
             {
-                active = r_u8(actor + 4u);
-                w_u8(actor + 4u, (uint8)(active - 1u));
+                active_count = r_u8(actor + 4);
+                w_u8(actor + 4, (uint8)(active_count - 1));
             }
-            delay = r_u8(actor + 6u);
-            active = delay - 1u;
-            if (delay != 0u)
-                w_u8(actor + 6u, (uint8)active);
+            delay = r_u8(actor + 6);
+            if (delay != 0)
+                w_u8(actor + 6, delay - 1);
             else
             {
-                intensity = r_u8(actor + 5u);
-                decay = r_u8(actor + 7u);
-                active = intensity - decay;
-                if (intensity < decay)
-                    w_u8(actor + 5u, 0u);
-                else
-                    w_u8(actor + 5u, (uint8)active);
+                intensity = r_u8(actor + 5);
+                decay = r_u8(actor + 7);
+                w_u8(actor + 5, intensity < decay ? 0 : intensity - decay);
             }
         }
         else
         {
-            w_u8(actor + 1u, 0u);
-            w_u8(actor, 0u);
+            w_u8(actor + 1, 0);
+            w_u8(actor, 0);
         }
         ++index;
-        actor += 8u;
-    } while (index < 2u);
-    return 0u;
+        actor += 8;
+    } while (index < 2);
+    return 0;
 }
 
 void sub_8004BA34(uint32 first, uint32 second, uint32 third)
@@ -850,246 +851,244 @@ uint32 sub_800116F4(uint32 bytes);
 void sub_80017E0C(void);
 uint32 sub_80011F8C(uint32 lane);
 uint32 sub_80012088(uint32 buttons, uint32 map_low, uint32 map_high);
-uint32 sub_80017D5C(void);
+void sub_80017D5C(void);
 void sub_80019E7C(uint32 flags);
 uint32 sub_800120D4(void);
 void xport_gte_write_data(uint32 register_index, uint32 value);
 uint32 xport_gte_read_data(uint32 register_index);
 
-uint32 sub_80017D5C(void)
+void sub_80017D5C(void)
 {
-    uint8 local_frame[128];
-    uint32 frame;
-    DRAWENV *environment, *result;
+    DRAWENV environment;
     FUNCTION_MARKER(0x80017D5Cu, "SLUS_005.10");
-    frame = xport_guest_buffer_address(local_frame, sizeof(local_frame));
-    environment = (DRAWENV *)psx_addr(frame + 0x18u, sizeof(DRAWENV));
-    w_u32(frame + 0x10u, 0x200u);
-    (void)SetDefDrawEnv(environment, 0, 0, 0x400, 0x200);
-    w_u8(frame + 0x30u, 1u);
-    w_u8(frame + 0x2Fu, 1u);
-    (void)PutDrawEnv(environment);
+    (void)SetDefDrawEnv(&environment, 0, 0, 1024, 512);
+    environment.isbg = 1u;
+    environment.dfe = 1u;
+    (void)PutDrawEnv(&environment);
     (void)VSync(0);
-    result = PutDrawEnv(environment);
-    return xport_guest_buffer_address(result, sizeof(DRAWENV));
+    (void)PutDrawEnv(&environment);
 }
 
 uint32 sub_800120D4(void)
 {
     uint32 consumer, producer, raw, low, high, first, second, bits, extra, mode;
-    uint32 count, pointer, origin, old, rising, lane, cache, type, table, value, map_low, map_high;
-    uint32 buttons, converted, part, cooldown, selectors, nibble, axis_value;
-    FUNCTION_MARKER(0x800120D4u, "SLUS_005.10");
-    consumer = r_u8(0x80065918u);
-    producer = r_u8(0x80065905u);
+    uint32 count, pointer, origin, old, rising, lane, cache, table, value, map_low, map_high;
+    uint32 buttons, converted, part, selectors, nibble, axis_value;
+    sint32 type;
+    sint16 cooldown;
+    FUNCTION_MARKER(0x800120D4, "SLUS_005.10");
+    /* service asynchronous input even when the caller does not wait for VSync */
+    psx_native_poll_events();
+    consumer = r_u8(0x80065918);
+    producer = r_u8(0x80065905);
     if (producer != consumer)
-        w_u8(0x80065918u, (uint8)((consumer + 1u) & 7u));
-    consumer = r_u8(0x80065918u);
-    raw = 0x8006ECB8u + (((consumer << 4u) + consumer) << 2u);
+        w_u8(0x80065918, ((consumer + 1) & 7));
+    consumer = r_u8(0x80065918);
+    raw = 0x8006ECB8 + (((consumer << 4) + consumer) << 2);
     value = r_u8(raw);
-    low = 0xFFFFu;
-    if (value != 0xFFu)
+    low = 0xFFFF;
+    if (value != 0xFF)
     {
-        first = r_u8(raw + 2u);
-        second = r_u8(raw + 3u);
-        low = (first << 8u) | second;
+        first = r_u8(raw + 2);
+        second = r_u8(raw + 3);
+        low = (first << 8) | second;
     }
-    value = r_u8(raw + 0x22u);
-    high = 0xFFFF0000u;
-    if (value != 0xFFu)
+    value = r_u8(raw + 0x22);
+    high = 0xFFFF0000;
+    if (value != 0xFF)
     {
-        first = r_u8(raw + 0x24u);
-        second = r_u8(raw + 0x25u);
-        high = ((first << 8u) | second) << 16u;
+        first = r_u8(raw + 0x24);
+        second = r_u8(raw + 0x25);
+        high = ((first << 8) | second) << 16;
     }
     bits = ~(high | low);
-    value = r_u8(raw + 1u);
-    if (value == 0x23u)
+    value = r_u8(raw + 1);
+    if (value == 0x23)
     {
-        first = r_u8(raw + 5u);
-        second = r_u8(raw + 7u);
-        extra = (uint32)(first == 0xFFu) << 6u;
-        if (second == 0xFFu)
-            extra |= 4u;
-        value = r_u8(raw + 6u);
-        if (value == 0xFFu)
-            bits |= 0x80u | extra;
+        first = r_u8(raw + 5);
+        second = r_u8(raw + 7);
+        extra = (first == 0xFF) << 6;
+        if (second == 0xFF)
+            extra |= 4;
+        value = r_u8(raw + 6);
+        if (value == 0xFF)
+            bits |= 0x80 | extra;
         else
             bits |= extra;
     }
-    value = r_u8(raw + 0x23u);
-    if (value == 0x23u)
+    value = r_u8(raw + 0x23);
+    if (value == 0x23)
     {
-        first = r_u8(raw + 0x27u);
-        second = r_u8(raw + 0x29u);
-        extra = (uint32)(first == 0xFFu) << 22u;
-        if (second == 0xFFu)
-            extra |= 0x40000u;
-        value = r_u8(raw + 0x28u);
-        if (value == 0xFFu)
-            bits |= 0x800000u | extra;
+        first = r_u8(raw + 0x27);
+        second = r_u8(raw + 0x29);
+        extra = (first == 0xFF) << 22;
+        if (second == 0xFF)
+            extra |= 0x40000;
+        value = r_u8(raw + 0x28);
+        if (value == 0xFF)
+            bits |= 0x800000 | extra;
         else
             bits |= extra;
     }
-    mode = r_u32(0x8006591Cu);
-    if (mode == 1u)
+    mode = r_u32(0x8006591C);
+    if (mode == 1)
     {
-        count = r_u16(0x80065922u) - 1u;
-        w_u16(0x80065922u, (uint16)count);
-        if ((count & 0xFFFFu) == 0xFFFFu)
+        count = r_u16(0x80065922) - 1;
+        w_u16(0x80065922, count);
+        if ((count & 0xFFFF) == 0xFFFF)
         {
-            pointer = r_u32(0x80065914u);
-            count = r_u16(pointer + 4u);
-            w_u32(0x80065914u, pointer + 4u);
-            w_u16(0x80065922u, (uint16)count);
+            pointer = r_u32(0x80065914);
+            count = r_u16(pointer + 4);
+            w_u32(0x80065914, pointer + 4);
+            w_u16(0x80065922, count);
         }
-        pointer = r_u32(0x80065914u);
-        value = r_u16(pointer + 2u);
-        if (bits != 0u)
-            bits = value | 0x800u;
+        pointer = r_u32(0x80065914);
+        value = r_u16(pointer + 2);
+        if (bits != 0)
+            bits = value | 0x800;
         else
             bits = value;
     }
-    else if (mode == 2u)
+    else if (mode == 2)
     {
-        origin = r_u32(0x80065938u);
-        pointer = r_u32(0x80065914u);
-        low = bits & 0xFFFFu;
-        value = 0u;
-        if (pointer != origin + 8u)
+        origin = r_u32(0x80065938);
+        pointer = r_u32(0x80065914);
+        low = bits & 0xFFFF;
+        value = 0;
+        if (pointer != origin + 8)
         {
-            value = r_u16(pointer + 2u);
-            value = (uint32)(value == low);
+            value = r_u16(pointer + 2);
+            value = value == low;
         }
-        if (value != 0u)
+        if (value != 0)
         {
             count = r_u16(pointer);
-            w_u16(pointer, (uint16)(count + 1u));
+            w_u16(pointer, (count + 1));
         }
         else
         {
-            pointer = r_u32(0x80065914u);
-            w_u32(0x80065914u, pointer + 4u);
-            w_u16(pointer + 6u, (uint16)bits);
-            w_u16(pointer + 4u, 0u);
+            pointer = r_u32(0x80065914);
+            w_u32(0x80065914, pointer + 4);
+            w_u16(pointer + 6, bits);
+            w_u16(pointer + 4, 0);
         }
     }
-    old = r_u32(0x800658D8u);
-    w_u32(0x800658D8u, bits);
+    old = r_u32(0x800658D8);
+    w_u32(0x800658D8, bits);
     rising = bits & ~old;
-    w_u32(0x80065930u, (bits & 0xFFFFu) | (rising << 16u));
-    w_u32(0x80065934u, (bits >> 16u) | (rising & 0xFFFF0000u));
-    lane = 0u;
+    w_u32(0x80065930, (bits & 0xFFFF) | (rising << 16));
+    w_u32(0x80065934, (bits >> 16) | (rising & 0xFFFF0000));
+    lane = 0;
     do
     {
-        mode = r_u32(0x8006591Cu);
-        cache = 0x80065C28u + lane * 0x18u;
-        if (mode == 0u)
+        mode = r_u32(0x8006591C);
+        cache = 0x80065C28 + lane * 0x18;
+        if (mode == 0)
             type = sub_80011F8C(lane);
         else
-            type = 2u;
-        w_u16(cache, (uint16)type);
-        type = (uint32)(sint32)(sint16)r_u16(cache);
-        buttons = r_u32(0x80065930u + (lane << 2u));
-        table = 0x80056774u + lane * 0x30u + (type << 3u);
-        w_u32(cache + 0xCu, buttons);
-        high = r_u32(table + 4u);
+            type = 2;
+        w_u16(cache, type);
+        type = r_s16(cache);
+        buttons = r_u32(0x80065930 + (lane << 2));
+        table = 0x80056774 + lane * 0x30 + ((uint32)type << 3);
+        w_u32(cache + 0xC, buttons);
+        high = r_u32(table + 4);
         (void)r_u32(table);
-        w_u8(0x80065943u + (lane << 3u), (uint8)((high >> 12u) & 1u));
-        type = (uint32)(sint32)(sint16)r_u16(cache);
-        buttons = r_u32(0x80065930u + (lane << 2u));
-        table = 0x80056774u + lane * 0x30u + (type << 3u);
+        w_u8(0x80065943 + (lane << 3), ((high >> 12) & 1));
+        type = r_s16(cache);
+        buttons = r_u32(0x80065930 + (lane << 2));
+        table = 0x80056774 + lane * 0x30 + ((uint32)type << 3);
         map_low = r_u32(table);
-        map_high = r_u32(table + 4u);
-        converted = sub_80012088(buttons & 0xF7FFF7FFu, map_low, map_high);
-        buttons = r_u32(cache + 0xCu);
-        w_u32(cache + 8u, converted);
-        part = buttons & 0xF0000000u;
-        value = part >> 1u;
-        if (part != 0u)
+        map_high = r_u32(table + 4);
+        converted = sub_80012088(buttons & 0xF7FFF7FF, map_low, map_high);
+        buttons = r_u32(cache + 0xC);
+        w_u32(cache + 8, converted);
+        part = buttons & 0xF0000000;
+        value = part >> 1;
+        if (part != 0)
         {
-            old = r_u32(cache + 4u);
-            old <<= 4u;
-            xport_gte_write_data(30u, value);
-            value = xport_gte_read_data(31u);
-            w_u32(cache + 4u, old | value);
-            w_u16(cache + 2u, 0x14u);
+            old = r_u32(cache + 4);
+            old <<= 4;
+            xport_gte_write_data(30, value);
+            value = xport_gte_read_data(31);
+            w_u32(cache + 4, old | value);
+            w_u16(cache + 2, 0x14);
         }
         else
         {
-            cooldown = (uint32)(sint32)(sint16)r_u16(cache + 2u);
-            count = r_u16(cache + 2u);
-            count -= 1u;
-            if (cooldown != 0u)
+            cooldown = r_s16(cache + 2);
+            count = r_u16(cache + 2);
+            count -= 1;
+            if (cooldown != 0)
             {
-                w_u16(cache + 2u, (uint16)count);
-                if ((count << 16u) == 0u)
-                    w_u32(cache + 4u, 0u);
+                w_u16(cache + 2, count);
+                if ((count << 16) == 0)
+                    w_u32(cache + 4, 0);
             }
         }
-        type = (uint32)(sint32)(sint16)r_u16(cache);
-        if ((sint32)type >= 3)
+        type = r_s16(cache);
+        if (type >= 3)
         {
-            selectors = r_u16(0x800567D4u + lane * 12u + (type << 1u));
-            old = r_u32(cache + 0x10u);
-            w_u32(cache + 0x10u, 0x80808080u);
-            nibble = selectors & 0xFu;
-            w_u32(cache + 0x14u, old);
-            if (nibble != 0u)
+            selectors = r_u16(0x800567D4 + lane * 12 + ((uint32)type << 1));
+            old = r_u32(cache + 0x10);
+            w_u32(cache + 0x10, 0x80808080);
+            nibble = selectors & 0xF;
+            w_u32(cache + 0x14, old);
+            if (nibble != 0)
             {
-                value = r_u8(raw + 4u);
-                axis_value = r_u8(0x80065C58u + lane * 0x400u + value);
-                w_u8(cache + 0xFu + nibble, (uint8)axis_value);
+                value = r_u8(raw + 4);
+                axis_value = r_u8(0x80065C58 + lane * 0x400 + value);
+                w_u8(cache + 0xF + nibble, axis_value);
             }
-            nibble = (selectors >> 4u) & 0xFu;
-            if (nibble != 0u)
+            nibble = (selectors >> 4) & 0xF;
+            if (nibble != 0)
             {
-                value = r_u8(raw + 5u);
-                axis_value = r_u8(0x80065D58u + lane * 0x400u + value);
-                w_u8(cache + 0xFu + nibble, (uint8)axis_value);
+                value = r_u8(raw + 5);
+                axis_value = r_u8(0x80065D58 + lane * 0x400 + value);
+                w_u8(cache + 0xF + nibble, axis_value);
             }
-            nibble = (selectors >> 8u) & 0xFu;
-            if (nibble != 0u)
+            nibble = (selectors >> 8) & 0xF;
+            if (nibble != 0)
             {
-                value = r_u8(raw + 6u);
-                axis_value = r_u8(0x80065E58u + lane * 0x400u + value);
-                w_u8(cache + 0xFu + nibble, (uint8)axis_value);
+                value = r_u8(raw + 6);
+                axis_value = r_u8(0x80065E58 + lane * 0x400 + value);
+                w_u8(cache + 0xF + nibble, axis_value);
             }
-            nibble = selectors >> 12u;
-            if (nibble != 0u)
+            nibble = selectors >> 12;
+            if (nibble != 0)
             {
-                value = r_u8(raw + 7u);
-                axis_value = r_u8(0x80065F58u + lane * 0x400u + value);
-                w_u8(cache + 0xFu + nibble, (uint8)axis_value);
+                value = r_u8(raw + 7);
+                axis_value = r_u8(0x80065F58 + lane * 0x400 + value);
+                w_u8(cache + 0xF + nibble, axis_value);
             }
         }
-        raw += 0x22u;
-        lane += 1u;
-    } while (lane < 2u);
-    return 0u;
+        raw += 0x22;
+        lane += 1;
+    } while (lane < 2);
+    return 0;
 }
 
 uint32 sub_80011F8C(uint32 lane)
 {
-    uint32 base = 0x80066458u + (((lane << 4u) + lane) << 1u);
-    uint32 type;
-    FUNCTION_MARKER(0x80011F8Cu, "SLUS_005.10");
-    if (r_u8(base) != 0u)
-        return 0u;
-    type = r_u8(base + 1u);
-    if (type == 0x53u)
-        return 4u;
-    if ((sint32)type < 0x54)
+    uint32 base = 0x80066458 + (((lane << 4) + lane) << 1);
+    uint8 type;
+    FUNCTION_MARKER(0x80011F8C, "SLUS_005.10");
+    if (r_u8(base) != 0)
+        return 0;
+    type = r_u8(base + 1);
+    if (type == 0x53)
+        return 4;
+    if (type < 0x54)
     {
-        if (type == 0x23u)
-            return 3u;
-        if (type == 0x41u)
-            return 2u;
-        return 1u;
+        if (type == 0x23)
+            return 3;
+        if (type == 0x41)
+            return 2;
+        return 1;
     }
-    if (type == 0x73u)
-        return 5u;
-    return 1u;
+    if (type == 0x73)
+        return 5;
+    return 1;
 }
 
 uint32 sub_80012088(uint32 buttons, uint32 map_low, uint32 map_high)
@@ -1109,19 +1108,22 @@ uint32 sub_80012088(uint32 buttons, uint32 map_low, uint32 map_high)
 void sub_80019E7C(uint32 flags)
 {
     uint32 wide = (flags >> 1u) & 1u;
+    sint8 offset_x, offset_y;
     DISPENV display;
     DRAWENV draw;
     FUNCTION_MARKER(0x80019E7Cu, "SLUS_005.10");
     (void)sub_80018080(flags & 1u);
     (void)SetDefDispEnv(&display, 0, 0, wide != 0u ? 960 : 640, 480);
     (void)SetDefDrawEnv(&draw, 0, 0, 640, 480);
+    offset_x = (sint8)r_u8(0x8006531Cu);
+    offset_y = (sint8)r_u8(0x8006531Du);
     display.screen.h = 240;
     draw.dfe = 1;
     display.isrgb24 = (uint8)wide;
     draw.tpage = 32;
-    display.screen.x = (sint16)(sint8)r_u8(0x8006531Cu);
-    display.screen.y = (sint16)(sint8)r_u8(0x8006531Du);
-    (void)PutDrawEnv(&draw);
+    display.screen.x = offset_x;
+    display.screen.y = offset_y;
+    (void)PutDrawEnvNative(&draw);
     (void)PutDispEnv(&display);
 }
 
@@ -1154,16 +1156,16 @@ uint32 sub_80017E3C(uint32 parent, uint32 type, uint32 x, uint32 y, uint32 width
 {
     uint32 node;
     uint32 count;
-    FUNCTION_MARKER(0x80017E3Cu, "SLUS_005.10");
-    node = sub_800116F4(0x18u);
-    count = r_u32(0x800659CCu);
-    w_u32(node + 12u, parent);
-    w_u32(node + 8u, type);
-    w_u16(node, (uint16)x);
-    w_u16(node + 2u, (uint16)y);
-    w_u16(node + 4u, (uint16)width);
-    w_u16(node + 6u, (uint16)height);
-    w_u32(0x800659CCu, count + 1u);
+    FUNCTION_MARKER(0x80017E3C, "SLUS_005.10");
+    node = sub_800116F4(0x18);
+    count = r_u32(0x800659CC);
+    w_u32(node + 12, parent);
+    w_u32(node + 8, type);
+    w_u16(node, x);
+    w_u16(node + 2, y);
+    w_u16(node + 4, width);
+    w_u16(node + 6, height);
+    w_u32(0x800659CC, count + 1);
     return node;
 }
 
@@ -1238,116 +1240,161 @@ uint32 sub_80019034(uint32 asset, uint32 size)
 uint32 sub_800187E4(uint32 image, uint32 output, uint32 incoming_s1)
 {
     uint32 result, bitmap, flags, width, height, shift;
-    FUNCTION_MARKER(0x800187E4u, "SLUS_005.10");
-    result = sub_80018618(image, output + 8u, output + 10u, output + 6u, incoming_s1);
-    bitmap = r_u32(result + 12u);
+    FUNCTION_MARKER(0x800187E4, "SLUS_005.10");
+    result = sub_80018618(image, output + 8, output + 10, output + 6, incoming_s1);
+    bitmap = r_u32(result + 12);
     flags = r_u32(result);
-    width = (uint32)(sint32)(sint16)r_u16(bitmap + 4u);
-    shift = (2u - (flags & 3u)) & 31u;
-    w_u16(output + 2u, (uint16)(width << shift));
-    bitmap = r_u32(result + 12u);
-    height = r_u16(bitmap + 6u);
-    w_u16(output, 1u);
-    w_u16(output + 4u, (uint16)height);
+    width = (uint32)(sint32)(sint16)r_u16(bitmap + 4);
+    shift = (2 - (flags & 3)) & 31;
+    w_u16(output + 2, (uint16)(width << shift));
+    bitmap = r_u32(result + 12);
+    height = r_u16(bitmap + 6);
+    w_u16(output, 1);
+    w_u16(output + 4, (uint16)height);
     return result;
 }
 
 uint32 sub_80018618(uint32 image, uint32 tpage_out, uint32 clut_out, uint32 uv_out, uint32 incoming_s1)
 {
+    PSX_RECT *upload_rectangle;
+    size_t upload_bytes;
     uint32 palette = incoming_s1, rectangle, flags, width, height, stored_width;
     uint32 pixels, bitmap, x, y, value, shift;
-    FUNCTION_MARKER(0x80018618u, "SLUS_005.10");
-    sub_800185CC(0x8006F628u, image);
-    rectangle = r_u32(0x8006F62Cu);
-    if (rectangle != 0u)
+    FUNCTION_MARKER(0x80018618, "SLUS_005.10");
+    sub_800185CC(0x8006F628, image);
+    rectangle = r_u32(0x8006F62C);
+    if (rectangle != 0)
     {
-        flags = r_u32(0x8006F628u);
-        if ((flags & 0x10u) != 0u)
+        flags = r_u32(0x8006F628);
+        if ((flags & 0x10) != 0)
         {
-            width = (uint32)(sint32)(sint16)r_u16(rectangle + 4u);
+            width = (uint32)(sint32)(sint16)r_u16(rectangle + 4);
             if ((sint32)width < 17)
-                width = 16u;
+                width = 16;
             else
-                width = 256u;
+                width = 256;
         }
         else
-            width = (uint32)(sint32)(sint16)r_u16(rectangle + 4u);
-        rectangle = r_u32(0x8006F62Cu);
-        height = (uint32)(sint32)(sint16)r_u16(rectangle + 6u);
-        stored_width = (uint32)(sint32)(sint16)r_u16(rectangle + 4u);
-        palette = sub_80018124(width, height, 16u, 1u, stored_width, 1u);
-        if (palette != 0u)
+            width = (uint32)(sint32)(sint16)r_u16(rectangle + 4);
+        rectangle = r_u32(0x8006F62C);
+        height = (uint32)(sint32)(sint16)r_u16(rectangle + 6);
+        stored_width = (uint32)(sint32)(sint16)r_u16(rectangle + 4);
+        palette = sub_80018124(width, height, 16, 1, stored_width, 1);
+        if (palette != 0)
         {
-            pixels = r_u32(0x8006F630u);
-            LoadImagePSX((PSX_RECT *)psx_addr(palette, sizeof(PSX_RECT)), (uint32 *)psx_addr(pixels, 1u));
-            if (clut_out != 0u)
+            pixels = r_u32(0x8006F630);
+            upload_rectangle = (PSX_RECT *)psx_addr(palette, sizeof(PSX_RECT));
+            upload_bytes = 1;
+            if (upload_rectangle->w > 0 && upload_rectangle->h > 0)
+                upload_bytes = (size_t)upload_rectangle->w * upload_rectangle->h * 2;
+            LoadImagePSX(upload_rectangle, (uint32 *)psx_addr(pixels, upload_bytes));
+            if (clut_out != 0)
             {
                 x = (uint32)(sint32)(sint16)r_u16(palette);
-                y = (uint32)(sint32)(sint16)r_u16(palette + 2u);
+                y = (uint32)(sint32)(sint16)r_u16(palette + 2);
                 value = GetClut((sint32)x, (sint32)y);
                 w_u16(clut_out, (uint16)value);
             }
         }
-        else if (clut_out != 0u)
-            w_u16(clut_out, 0u);
+        else if (clut_out != 0)
+            w_u16(clut_out, 0);
     }
-    else if (clut_out != 0u)
-        w_u16(clut_out, 0u);
-    rectangle = r_u32(0x8006F634u);
-    flags = r_u32(0x8006F628u);
-    width = (uint32)(sint32)(sint16)r_u16(rectangle + 4u);
-    height = (uint32)(sint32)(sint16)r_u16(rectangle + 6u);
-    stored_width = 64u << (flags & 3u);
-    bitmap = sub_80018124(width, height, 64u, 256u, stored_width, 256u);
-    if (bitmap != 0u)
+    else if (clut_out != 0)
+        w_u16(clut_out, 0);
+    rectangle = r_u32(0x8006F634);
+    flags = r_u32(0x8006F628);
+    width = (uint32)(sint32)(sint16)r_u16(rectangle + 4);
+    height = (uint32)(sint32)(sint16)r_u16(rectangle + 6);
+    stored_width = 64 << (flags & 3);
+    bitmap = sub_80018124(width, height, 64, 256, stored_width, 256);
+    if (bitmap != 0)
     {
-        pixels = r_u32(0x8006F638u);
-        LoadImagePSX((PSX_RECT *)psx_addr(bitmap, sizeof(PSX_RECT)), (uint32 *)psx_addr(pixels, 1u));
+        pixels = r_u32(0x8006F638);
+        upload_rectangle = (PSX_RECT *)psx_addr(bitmap, sizeof(PSX_RECT));
+        upload_bytes = 1;
+        if (upload_rectangle->w > 0 && upload_rectangle->h > 0)
+            upload_bytes = (size_t)upload_rectangle->w * upload_rectangle->h * 2;
+        LoadImagePSX(upload_rectangle, (uint32 *)psx_addr(pixels, upload_bytes));
     }
-    w_u32(0x8006F62Cu, palette);
-    w_u32(0x8006F634u, bitmap);
-    if (tpage_out != 0u)
+    w_u32(0x8006F62C, palette);
+    w_u32(0x8006F634, bitmap);
+    if (tpage_out != 0)
     {
         x = (uint32)(sint32)(sint16)r_u16(bitmap);
-        flags = r_u32(0x8006F628u);
-        y = (uint32)(sint32)(sint16)r_u16(bitmap + 2u);
-        value = GetTPage((sint32)(flags & 3u), 0, (sint32)x, (sint32)y);
+        flags = r_u32(0x8006F628);
+        y = (uint32)(sint32)(sint16)r_u16(bitmap + 2);
+        value = GetTPage((sint32)(flags & 3), 0, (sint32)x, (sint32)y);
         w_u16(tpage_out, (uint16)value);
     }
-    if (uv_out != 0u)
+    if (uv_out != 0)
     {
         x = r_u16(bitmap);
-        flags = r_u32(0x8006F628u);
-        y = r_u8(bitmap + 2u);
-        shift = (2u - (flags & 3u)) & 31u;
-        value = ((x & 0x3Fu) << shift) | (y << 8);
+        flags = r_u32(0x8006F628);
+        y = r_u8(bitmap + 2);
+        shift = (2 - (flags & 3)) & 31;
+        value = ((x & 0x3F) << shift) | (y << 8);
         w_u16(uv_out, (uint16)value);
     }
-    return 0x8006F628u;
+    return 0x8006F628;
 }
 
-uint32 sub_800185CC(uint32 parsed, uint32 image)
+static uint32 parse_tim_descriptor(uint32 parsed, uint32 *native_parsed, uint32 image)
 {
     uint32 flags, value;
-    FUNCTION_MARKER(0x800185CCu, "SLUS_005.10");
-    flags = r_u32(image + 4u);
-    w_u32(parsed, flags);
-    if ((flags & 8u) != 0u)
+    flags = r_u32(image + 4);
+    if (native_parsed)
+        native_parsed[0] = flags;
+    else
+        w_u32(parsed, flags);
+    if ((flags & 8) != 0)
     {
-        w_u32(parsed + 4u, image + 12u);
-        w_u32(parsed + 8u, image + 20u);
-        value = r_u32(image + 8u);
+        if (native_parsed)
+        {
+            native_parsed[1] = image + 12;
+            native_parsed[2] = image + 20;
+        }
+        else
+        {
+            w_u32(parsed + 4, image + 12);
+            w_u32(parsed + 8, image + 20);
+        }
+        value = r_u32(image + 8);
         image += value;
     }
     else
     {
-        w_u32(parsed + 8u, 0u);
-        w_u32(parsed + 4u, 0u);
+        if (native_parsed)
+        {
+            native_parsed[2] = 0;
+            native_parsed[1] = 0;
+        }
+        else
+        {
+            w_u32(parsed + 8, 0);
+            w_u32(parsed + 4, 0);
+        }
     }
-    w_u32(parsed + 12u, image + 12u);
-    value = image + 20u;
-    w_u32(parsed + 16u, value);
+    if (native_parsed)
+        native_parsed[3] = image + 12;
+    else
+        w_u32(parsed + 12, image + 12);
+    value = image + 20;
+    if (native_parsed)
+        native_parsed[4] = value;
+    else
+        w_u32(parsed + 16, value);
     return value;
+}
+
+uint32 sub_800185CC(uint32 parsed, uint32 image)
+{
+    FUNCTION_MARKER(0x800185CC, "SLUS_005.10");
+    return parse_tim_descriptor(parsed, NULL, image);
+}
+
+uint32 v8_native_185CC_host(uint32 *parsed, uint32 image)
+{
+    return parse_tim_descriptor(0, parsed, image);
 }
 
 uint32 sub_80018124(uint32 width, uint32 height, uint32 width_alignment, uint32 height_alignment, uint32 max_width, uint32 max_height)
@@ -1485,25 +1532,16 @@ uint32 sub_80019010(uint32 object, uint32 mode)
     uint32 flags, opcode;
     FUNCTION_MARKER(0x80019010u, "SLUS_005.10");
     flags = r_u16(object + 16u);
-    opcode = (mode & 3u) ^ 0x65u; w_u8(object + 7u, (uint8)opcode);
+    opcode = (mode & 3u) ^ 0x65u;
+    w_u8(object + 7u, (uint8)opcode);
     w_u16(object + 16u, (uint16)((flags & 0xFF9Fu) | (mode & 0x60u)));
     return opcode;
 }
 
 void sub_8001A0AC(uint32 rectangle, uint32 color)
 {
-    static TILE packet;
-    static uint32 registered;
+    TILE packet;
     FUNCTION_MARKER(0x8001A0ACu, "SLUS_005.10");
-    if (registered == 0u)
-    {
-        if (!gpu_register_packet_range(&packet, sizeof(packet)))
-        {
-            fprintf(stderr, "V8: cannot register rectangle GPU packet\n");
-            abort();
-        }
-        registered = 1u;
-    }
     packet.tag = 0x03000000u;
     packet.rgbc.code = 0x60u;
     packet.rgbc.r = (uint8)color;
@@ -1513,7 +1551,7 @@ void sub_8001A0AC(uint32 rectangle, uint32 color)
     packet.p[0].y = (sint16)r_u16(rectangle + 2u);
     packet.w = (sint16)r_u16(rectangle + 4u);
     packet.h = (sint16)r_u16(rectangle + 6u);
-    DrawPrim(&packet);
+    DrawPrimNative(&packet, sizeof(packet));
 }
 
 void sub_80045088(uint32 address);
@@ -1550,43 +1588,54 @@ uint32 sub_80017160(void)
     return state & 0x7FFFu;
 }
 
-void v8_native_19A58(uint32 object, uint32 text, const PSX_RECT *rectangle, uint32 flags, uint32 incoming_s2, uint32 incoming_s3)
+static void render_aligned_text(uint32 object, uint32 text, const uint8 *host_text, const PSX_RECT *rectangle, uint32 flags, uint32 incoming_s2, uint32 incoming_s3)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint16 native_word_7;
+    uint16 native_word_8;
+    uint16 native_word_9;
+    uint16 native_word_10;
+
     uint32 x = incoming_s2, y = incoming_s3, mode, width, first, second, font, height, delta, adjusted, color, shadow_x, shadow_y;
     mode = flags & 3u;
     if (mode == 1u)
     {
-        width = sub_80019138(object, text);
-        first = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle);
-        second = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 4u);
+        width = host_text != NULL ? v8_native_19138_host(object, host_text) : sub_80019138(object, text);
+        first = (uint32)(sint32)(sint16)(memcpy(&native_word_1, (const uint8 *)rectangle, sizeof(native_word_1)), native_word_1);
+        second = (uint32)(sint32)(sint16)(memcpy(&native_word_2, (const uint8 *)rectangle + 4u, sizeof(native_word_2)), native_word_2);
         x = first + second - width;
     }
     else if (mode == 0u)
-        x = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle);
+        x = (uint32)(sint32)(sint16)(memcpy(&native_word_3, (const uint8 *)rectangle, sizeof(native_word_3)), native_word_3);
     else if (mode == 2u)
     {
-        width = sub_80019138(object, text);
-        second = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 4u);
-        first = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle);
+        width = host_text != NULL ? v8_native_19138_host(object, host_text) : sub_80019138(object, text);
+        second = (uint32)(sint32)(sint16)(memcpy(&native_word_4, (const uint8 *)rectangle + 4u, sizeof(native_word_4)), native_word_4);
+        first = (uint32)(sint32)(sint16)(memcpy(&native_word_5, (const uint8 *)rectangle, sizeof(native_word_5)), native_word_5);
         x = first + ((second - width) >> 1u);
     }
     mode = flags & 12u;
     if (mode == 4u)
     {
-        first = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 2u);
+        first = (uint32)(sint32)(sint16)(memcpy(&native_word_6, (const uint8 *)rectangle + 2u, sizeof(native_word_6)), native_word_6);
         font = r_u32(object);
-        second = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 6u);
+        second = (uint32)(sint32)(sint16)(memcpy(&native_word_7, (const uint8 *)rectangle + 6u, sizeof(native_word_7)), native_word_7);
         height = r_u8(font + 6u);
         y = first + second - height;
     }
     else if (mode == 0u)
-        y = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 2u);
+        y = (uint32)(sint32)(sint16)(memcpy(&native_word_8, (const uint8 *)rectangle + 2u, sizeof(native_word_8)), native_word_8);
     else if (mode == 8u)
     {
         font = r_u32(object);
-        second = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 6u);
+        second = (uint32)(sint32)(sint16)(memcpy(&native_word_9, (const uint8 *)rectangle + 6u, sizeof(native_word_9)), native_word_9);
         height = r_u8(font + 6u);
-        first = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 2u);
+        first = (uint32)(sint32)(sint16)(memcpy(&native_word_10, (const uint8 *)rectangle + 2u, sizeof(native_word_10)), native_word_10);
         delta = second - height;
         adjusted = delta + (delta >> 31u);
         y = first + ((adjusted >> 1u) | (adjusted & 0x80000000u));
@@ -1599,11 +1648,27 @@ void v8_native_19A58(uint32 object, uint32 text, const PSX_RECT *rectangle, uint
         w_u8(object + 4u, 0u);
         w_u8(object + 5u, 0u);
         w_u8(object + 6u, 0u);
-        sub_80019960(object, text, shadow_x, shadow_y);
+        if (host_text != NULL)
+            v8_native_19960_host(object, host_text, shadow_x, shadow_y);
+        else
+            sub_80019960(object, text, shadow_x, shadow_y);
         w_u32(object + 4u, color);
     }
-    sub_80019960(object, text, x, y);
+    if (host_text != NULL)
+        v8_native_19960_host(object, host_text, x, y);
+    else
+        sub_80019960(object, text, x, y);
     return;
+}
+
+void v8_native_19A58(uint32 object, uint32 text, const PSX_RECT *rectangle, uint32 flags, uint32 incoming_s2, uint32 incoming_s3)
+{
+    render_aligned_text(object, text, NULL, rectangle, flags, incoming_s2, incoming_s3);
+}
+
+void v8_native_19A58_host(uint32 object, const uint8 *text, const PSX_RECT *rectangle, uint32 flags, uint32 incoming_s2, uint32 incoming_s3)
+{
+    render_aligned_text(object, 0, text, rectangle, flags, incoming_s2, incoming_s3);
 }
 
 void sub_80019A58(uint32 object, uint32 text, uint32 rectangle, uint32 flags, uint32 incoming_s2, uint32 incoming_s3)
@@ -1612,13 +1677,11 @@ void sub_80019A58(uint32 object, uint32 text, uint32 rectangle, uint32 flags, ui
     v8_native_19A58(object, text, (const PSX_RECT *)psx_addr(rectangle, sizeof(PSX_RECT)), flags, incoming_s2, incoming_s3);
 }
 
-uint32 sub_80019138(uint32 object, uint32 text)
+static uint32 measure_font_text(uint32 object, uint32 text, const uint8 *host_text)
 {
     uint32 character;
     uint32 total = 0u, glyph = 0u, font, delta, advance, bearing, width;
-    FUNCTION_MARKER(0x80019138u, "SLUS_005.10");
-    character = r_u8(text);
-    text += 1u;
+    character = host_text != NULL ? *host_text++ : r_u8(text++);
     while (character != 0u)
     {
         if (character >= 32u)
@@ -1630,9 +1693,14 @@ uint32 sub_80019138(uint32 object, uint32 text)
             total += advance;
         }
         else
-            text += r_u8(0x800568DCu + character);
-        character = r_u8(text);
-        text += 1u;
+        {
+            delta = r_u8(0x800568DCu + character);
+            if (host_text != NULL)
+                host_text += delta;
+            else
+                text += delta;
+        }
+        character = host_text != NULL ? *host_text++ : r_u8(text++);
     }
     if (glyph != 0u)
     {
@@ -1644,57 +1712,69 @@ uint32 sub_80019138(uint32 object, uint32 text)
     return total;
 }
 
+uint32 sub_80019138(uint32 object, uint32 text)
+{
+    FUNCTION_MARKER(0x80019138u, "SLUS_005.10");
+    return measure_font_text(object, text, NULL);
+}
+
+uint32 v8_native_19138_host(uint32 object, const uint8 *text)
+{
+    return measure_font_text(object, 0, text);
+}
+
 static sint32 native_font_merge_host(uint8 *first, uint8 *second)
 {
-    uint32 first_length = first[3];
-    uint32 second_length = second[3];
-    uint32 length = first_length + second_length + 1u;
-    if (length >= 17u)
-        return -1;
-    xport_store_u8(first + 3u, (uint8)length);
-    xport_store_le32(second, 0u);
-    return 0;
+    return MargePrimNative((uint32 *)first, (uint32 *)second);
 }
 
 uint32 v8_native_19370(uint32 object, uint8 *packet, uint32 character, uint32 x, uint32 y)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint16 native_word_7;
+    uint16 native_word_8;
+    uint16 native_word_9;
+
     uint32 font, base_code, page, rgb, clut, height_font, height, delta, glyph, low, high, uv, bearing, width, advance;
     font = r_u32(object);
     base_code = r_u8(font + 5u);
     xport_store_u8(packet + 3u, (uint8)(1u));
     page = r_u16(object + 0x10u);
-    xport_store_le32(packet + 4u, (page & 0x9FFu) | 0xE1000400u);
+    (native_word_1 = (uint32)((page & 0x9FFu) | 0xE1000400u), (void)memcpy(packet + 4u, &native_word_1, sizeof(native_word_1)));
     rgb = r_u32(object + 4u);
-    xport_store_le32(packet + 8u, 0x04000000u);
-    xport_store_le32(packet + 12u, rgb);
+    (native_word_2 = (uint32)(0x04000000u), (void)memcpy(packet + 8u, &native_word_2, sizeof(native_word_2)));
+    (native_word_3 = (uint32)(rgb), (void)memcpy(packet + 12u, &native_word_3, sizeof(native_word_3)));
     clut = r_u16(object + 0x12u);
-    xport_store_le16(packet + 0x16u, (uint16)(clut));
+    (native_word_4 = (uint16)(clut), (void)memcpy(packet + 0x16u, &native_word_4, sizeof(native_word_4)));
     height_font = r_u32(object);
     height = r_u8(height_font + 6u);
     delta = (character & 255u) - base_code;
-    xport_store_le16(packet + 0x1Au, (uint16)(height));
+    (native_word_5 = (uint16)(height), (void)memcpy(packet + 0x1Au, &native_word_5, sizeof(native_word_5)));
     glyph = font + (delta << 2u) + delta + 8u;
     low = r_u8(glyph);
     high = r_u8(glyph + 1u);
     uv = r_u16(object + 14u);
-    xport_store_le16(packet + 0x14u, (uint16)(uv + (low | (high << 8u))));
+    (native_word_6 = (uint16)(uv + (low | (high << 8u))), (void)memcpy(packet + 0x14u, &native_word_6, sizeof(native_word_6)));
     bearing = (uint32)(sint32)(sint8)r_u8(glyph + 4u);
-    xport_store_le16(packet + 0x12u, (uint16)(y));
-    xport_store_le16(packet + 0x10u, (uint16)(x + bearing));
+    (native_word_7 = (uint16)(y), (void)memcpy(packet + 0x12u, &native_word_7, sizeof(native_word_7)));
+    (native_word_8 = (uint16)(x + bearing), (void)memcpy(packet + 0x10u, &native_word_8, sizeof(native_word_8)));
     width = r_u8(glyph + 2u);
-    xport_store_le16(packet + 0x18u, (uint16)(width));
+    (native_word_9 = (uint16)(width), (void)memcpy(packet + 0x18u, &native_word_9, sizeof(native_word_9)));
     (void)native_font_merge_host(packet, packet + 8u);
     advance = r_u8(glyph + 3u);
     return x + advance;
 }
 
-void sub_80019960(uint32 object, uint32 text, uint32 x, uint32 y)
+static void draw_font_text(uint32 object, uint32 text, const uint8 *host_text, uint32 x, uint32 y)
 {
     uint32 packet_words[8];
     uint32 start_x = x, character, font, height, component;
-    FUNCTION_MARKER(0x80019960u, "SLUS_005.10");
-    character = r_u8(text);
-    text += 1u;
+    character = host_text != NULL ? *host_text++ : r_u8(text++);
     while (character != 0u)
     {
         if (character == 10u)
@@ -1706,12 +1786,15 @@ void sub_80019960(uint32 object, uint32 text, uint32 x, uint32 y)
         }
         else if (character == 1u)
         {
-            component = r_u8(text);
+            component = host_text != NULL ? host_text[0] : r_u8(text);
             w_u8(object + 4u, component);
-            component = r_u8(text + 1u);
+            component = host_text != NULL ? host_text[1] : r_u8(text + 1u);
             w_u8(object + 5u, component);
-            component = r_u8(text + 2u);
-            text += 3u;
+            component = host_text != NULL ? host_text[2] : r_u8(text + 2u);
+            if (host_text != NULL)
+                host_text += 3;
+            else
+                text += 3u;
             w_u8(object + 6u, component);
         }
         else
@@ -1720,10 +1803,20 @@ void sub_80019960(uint32 object, uint32 text, uint32 x, uint32 y)
             x = v8_native_19370(object, (uint8 *)packet_words, character, x, y);
             DrawPrim(packet_words);
         }
-        character = r_u8(text);
-        text += 1u;
+        character = host_text != NULL ? *host_text++ : r_u8(text++);
     }
     return;
+}
+
+void sub_80019960(uint32 object, uint32 text, uint32 x, uint32 y)
+{
+    FUNCTION_MARKER(0x80019960u, "SLUS_005.10");
+    draw_font_text(object, text, NULL, x, y);
+}
+
+void v8_native_19960_host(uint32 object, const uint8 *text, uint32 x, uint32 y)
+{
+    draw_font_text(object, 0, text, x, y);
 }
 
 uint32 sub_80019370(uint32 object, uint32 packet, uint32 character, uint32 x, uint32 y)
@@ -1854,110 +1947,92 @@ uint32 sub_800183EC(uint32 node, uint32 incoming_v0)
 
 uint32 sub_80015FB4(void)
 {
-    uint8 packet[8];
-    uint32 guest_packet, iteration;
-    FUNCTION_MARKER(0x80015FB4u, "SLUS_005.10");
+    DR_MODE packet = {0};
+    uint32 iteration;
+    FUNCTION_MARKER(0x80015FB4, "SLUS_005.10");
     sub_80019E20();
-    guest_packet = xport_guest_buffer_address(packet, sizeof(packet));
-    SetDrawMode1((DR_MODE *)psx_addr(guest_packet, sizeof(packet)), 1, 1, 0x40);
-    DrawPrim(psx_addr(guest_packet, sizeof(packet)));
-    iteration = 0u;
+    SetDrawMode1(&packet, 1, 1, 0x40);
+    DrawPrimNative(&packet, 8);
+    iteration = 0;
     do
     {
         (void)VSync(0);
-        sub_8001A11C(0u, 0x101010u);
+        sub_8001A11C(0, 0x101010);
         (void)DrawSync(2);
-        iteration += 16u;
-    } while (iteration < 256u);
-    return 0u;
+        iteration += 16;
+    } while (iteration < 256);
+    return 0;
 }
 
 void sub_80019E20(void)
 {
-    uint8 environment_bytes[92];
-    uint32 guest_environment, value;
-    DRAWENV *environment;
-    FUNCTION_MARKER(0x80019E20u, "SLUS_005.10");
-    guest_environment = xport_guest_buffer_address(environment_bytes, sizeof(environment_bytes));
-    environment = (DRAWENV *)psx_addr(guest_environment, sizeof(environment_bytes));
-    (void)SetDefDrawEnv(environment, 0, 0, 640, 480);
-    w_u8(guest_environment + 23u, 1u);
-    value = GetTPage(0, 1, 0, 0);
-    w_u16(guest_environment + 20u, (uint16)value);
-    (void)PutDrawEnv(environment);
-    return;
+    DRAWENV environment = {0};
+    FUNCTION_MARKER(0x80019E20, "SLUS_005.10");
+    (void)SetDefDrawEnv(&environment, 0, 0, 640, 480);
+    environment.dfe = 1;
+    environment.tpage = GetTPage(0, 1, 0, 0);
+    (void)PutDrawEnvNative(&environment);
 }
 
 void sub_8001A11C(uint32 rectangle, uint32 color)
 {
-    uint8 packet[16];
-    uint16 value;
-    uint32 guest_packet;
-    FUNCTION_MARKER(0x8001A11Cu, "SLUS_005.10");
-    packet[3] = 3u;
-    packet[7] = 0x62u;
-    packet[4] = (uint8)color;
-    packet[5] = (uint8)(color >> 8);
-    packet[6] = (uint8)(color >> 16);
-    if (rectangle != 0u)
+    TILE packet = {0};
+    FUNCTION_MARKER(0x8001A11C, "SLUS_005.10");
+    packet.tag = 3 << 24;
+    packet.rgbc.code = 0x62;
+    packet.rgbc.r = color;
+    packet.rgbc.g = color >> 8;
+    packet.rgbc.b = color >> 16;
+    if (rectangle != 0)
     {
-        value = r_u16(rectangle);
-        memcpy(packet + 8, &value, sizeof(value));
-        value = r_u16(rectangle + 2u);
-        memcpy(packet + 10, &value, sizeof(value));
-        value = r_u16(rectangle + 4u);
-        memcpy(packet + 12, &value, sizeof(value));
-        value = (uint16)(sint16)r_u16(rectangle + 6u);
-        memcpy(packet + 14, &value, sizeof(value));
+        packet.p[0].x = (sint16)r_u16(rectangle);
+        packet.p[0].y = (sint16)r_u16(rectangle + 2);
+        packet.w = (sint16)r_u16(rectangle + 4);
+        packet.h = r_s16(rectangle + 6);
     }
     else
     {
-        value = 640u;
-        memcpy(packet + 12, &value, sizeof(value));
-        value = 0u;
-        memcpy(packet + 10, &value, sizeof(value));
-        memcpy(packet + 8, &value, sizeof(value));
-        value = 511u;
-        memcpy(packet + 14, &value, sizeof(value));
+        packet.w = 640;
+        packet.p[0].y = 0;
+        packet.p[0].x = 0;
+        packet.h = 511;
     }
-    guest_packet = xport_guest_buffer_address(packet, sizeof(packet));
-    DrawPrim(psx_addr(guest_packet, sizeof(packet)));
-    return;
+    DrawPrimNative(&packet, sizeof(packet));
 }
 
 void sub_800165CC(uint32 wait)
 {
     uint32 module, value, index, environment;
-    FUNCTION_MARKER(0x800165CCu, "SLUS_005.10");
-    module = r_u32(0x800659C0u);
-    if (module != 0u)
+    FUNCTION_MARKER(0x800165CC, "SLUS_005.10");
+    module = r_u32(0x800659C0);
+    if (module != 0)
     {
-        if (wait == 0u)
+        if (wait == 0)
         {
-            value = r_u32(module + 0x5DCCu);
-            if (value == 0u)
+            value = r_u32(module + 0x5DCC);
+            if (value == 0)
             {
                 do
                 {
-                    // Service native interrupts while awaiting the original callback flag
+                    // service native interrupts while awaiting the original callback flag
                     (void)VSync(-1);
-                    value = r_u32(module + 0x5DCCu);
-                    if (value != 0u)
+                    value = r_u32(module + 0x5DCC);
+                    if (value != 0)
                         break;
-                } while (wait == 0u);
+                } while (wait == 0);
             }
         }
-        module = r_u32(0x800659C0u);
-        value = r_u32(module + 0x5DD0u);
+        module = r_u32(0x800659C0);
+        value = r_u32(module + 0x5DD0);
         (void)VSyncCallbackPSX(value);
-        index = r_u32(0x80065308u);
-        environment = 0x8006F208u + 92u * (1u - index);
+        index = r_u32(0x80065308);
+        environment = 0x8006F208 + 92 * (1 - index);
         (void)PutDrawEnv((DRAWENV *)psx_addr(environment, sizeof(DRAWENV)));
-        module = r_u32(0x800659C0u);
+        module = r_u32(0x800659C0);
         sub_80045088(module);
-        w_u32(0x800659C0u, 0u);
-        w_u8(0x8006F27Cu, 0u);
-        w_u8(0x8006F220u, 0u);
+        w_u32(0x800659C0, 0);
+        w_u8(0x8006F27C, 0);
+        w_u8(0x8006F220, 0);
     }
     return;
 }
@@ -1967,6 +2042,7 @@ typedef struct V8_NATIVE_TIM_CONTEXT
     uint32 flags;
     uint32 bitmap;
     int palette_is_descriptor;
+
     union
     {
         uint32 guest_rectangle;
@@ -1974,9 +2050,17 @@ typedef struct V8_NATIVE_TIM_CONTEXT
     } palette;
 } V8_NATIVE_TIM_CONTEXT;
 
-static void v8_native_18618(uint32 image, uint8 *tpage_out, uint8 *clut_out, uint8 *uv_out, uint8 *descriptor, V8_NATIVE_TIM_CONTEXT *context)
+static void load_native_tim(uint32 image, uint8 *tpage_out, uint8 *clut_out, uint8 *uv_out, uint8 *descriptor, V8_NATIVE_TIM_CONTEXT *context, const uint32 *no_clut_context)
 {
-    uint32 palette = 0u, rectangle, flags, width, height, stored_width;
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+
+    PSX_RECT *upload_rectangle;
+    size_t upload_bytes;
+    uint32 palette = no_clut_context != NULL ? *no_clut_context : 0u, rectangle, flags, width, height, stored_width;
     uint32 pixels, bitmap, x, y, value, shift;
     sub_800185CC(0x8006F628u, image);
     rectangle = r_u32(0x8006F62Cu);
@@ -2000,21 +2084,25 @@ static void v8_native_18618(uint32 image, uint8 *tpage_out, uint8 *clut_out, uin
         if (palette != 0u)
         {
             pixels = r_u32(0x8006F630u);
-            LoadImagePSX((PSX_RECT *)psx_addr(palette, sizeof(PSX_RECT)), (uint32 *)psx_addr(pixels, 1u));
+            upload_rectangle = (PSX_RECT *)psx_addr(palette, sizeof(PSX_RECT));
+            upload_bytes = 1;
+            if (upload_rectangle->w > 0 && upload_rectangle->h > 0)
+                upload_bytes = (size_t)upload_rectangle->w * upload_rectangle->h * 2;
+            LoadImagePSX(upload_rectangle, (uint32 *)psx_addr(pixels, upload_bytes));
             if (clut_out != NULL)
             {
                 x = (uint32)(sint32)(sint16)r_u16(palette);
                 y = (uint32)(sint32)(sint16)r_u16(palette + 2u);
                 value = GetClut((sint32)x, (sint32)y);
-                xport_store_le16(clut_out, (uint16)value);
+                (native_word_1 = (uint16)value, (void)memcpy(clut_out, &native_word_1, sizeof(native_word_1)));
             }
         }
         else if (clut_out != NULL)
-            xport_store_le16(clut_out, 0u);
+            (native_word_2 = (uint16)(0u), (void)memcpy(clut_out, &native_word_2, sizeof(native_word_2)));
     }
     else if (clut_out != NULL)
-        xport_store_le16(clut_out, 0u);
-    context->palette_is_descriptor = rectangle == 0u;
+        (native_word_3 = (uint16)(0u), (void)memcpy(clut_out, &native_word_3, sizeof(native_word_3)));
+    context->palette_is_descriptor = rectangle == 0u && no_clut_context == NULL;
     if (context->palette_is_descriptor)
         context->palette.descriptor = descriptor;
     else
@@ -2028,7 +2116,11 @@ static void v8_native_18618(uint32 image, uint8 *tpage_out, uint8 *clut_out, uin
     if (bitmap != 0u)
     {
         pixels = r_u32(0x8006F638u);
-        LoadImagePSX((PSX_RECT *)psx_addr(bitmap, sizeof(PSX_RECT)), (uint32 *)psx_addr(pixels, 1u));
+        upload_rectangle = (PSX_RECT *)psx_addr(bitmap, sizeof(PSX_RECT));
+        upload_bytes = 1;
+        if (upload_rectangle->w > 0 && upload_rectangle->h > 0)
+            upload_bytes = (size_t)upload_rectangle->w * upload_rectangle->h * 2;
+        LoadImagePSX(upload_rectangle, (uint32 *)psx_addr(pixels, upload_bytes));
     }
     if (!context->palette_is_descriptor)
         w_u32(0x8006F62Cu, context->palette.guest_rectangle);
@@ -2039,7 +2131,7 @@ static void v8_native_18618(uint32 image, uint8 *tpage_out, uint8 *clut_out, uin
         flags = r_u32(0x8006F628u);
         y = (uint32)(sint32)(sint16)r_u16(bitmap + 2u);
         value = GetTPage((sint32)(flags & 3u), 0, (sint32)x, (sint32)y);
-        xport_store_le16(tpage_out, (uint16)value);
+        (native_word_4 = (uint16)value, (void)memcpy(tpage_out, &native_word_4, sizeof(native_word_4)));
     }
     if (uv_out != NULL)
     {
@@ -2048,44 +2140,51 @@ static void v8_native_18618(uint32 image, uint8 *tpage_out, uint8 *clut_out, uin
         y = r_u8(bitmap + 2u);
         shift = (2u - (flags & 3u)) & 31u;
         value = ((x & 0x3Fu) << shift) | (y << 8);
-        xport_store_le16(uv_out, (uint16)value);
+        (native_word_5 = (uint16)value, (void)memcpy(uv_out, &native_word_5, sizeof(native_word_5)));
     }
     context->flags = r_u32(0x8006F628u);
     context->bitmap = r_u32(0x8006F634u);
 }
 
-void v8_native_187E4(uint32 image, uint8 *output)
+void load_texture_descriptor(uint32 image, uint8 *output, const uint32 *no_clut_context)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+
     V8_NATIVE_TIM_CONTEXT context;
     uint32 bitmap, flags, width, height, shift;
-    v8_native_18618(image, output + 8u, output + 10u, output + 6u, output, &context);
+    load_native_tim(image, output + 8u, output + 10u, output + 6u, output, &context, no_clut_context);
     bitmap = context.bitmap;
     flags = context.flags;
     width = (uint32)(sint32)(sint16)r_u16(bitmap + 4u);
     shift = (2u - (flags & 3u)) & 31u;
-    xport_store_le16(output + 2u, (uint16)(width << shift));
+    (native_word_1 = (uint16)(width << shift), (void)memcpy(output + 2u, &native_word_1, sizeof(native_word_1)));
     bitmap = r_u32(0x8006F634u);
     height = r_u16(bitmap + 6u);
-    xport_store_le16(output, 1u);
-    xport_store_le16(output + 4u, (uint16)height);
+    (native_word_2 = (uint16)(1u), (void)memcpy(output, &native_word_2, sizeof(native_word_2)));
+    (native_word_3 = (uint16)height, (void)memcpy(output + 4u, &native_word_3, sizeof(native_word_3)));
 }
-
-
 
 uint32 v8_native_1884C(uint8 *descriptor)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+
     uint32 page, position, shift, x, y, clut;
-    if (xport_load_le16(descriptor) == 0u)
+    if ((memcpy(&native_word_1, descriptor, sizeof(native_word_1)), native_word_1) == 0u)
         return 1u;
-    page = xport_load_le16(descriptor + 8u);
-    position = xport_load_le16(descriptor + 6u);
+    page = (memcpy(&native_word_2, descriptor + 8u, sizeof(native_word_2)), native_word_2);
+    position = (memcpy(&native_word_3, descriptor + 6u, sizeof(native_word_3)), native_word_3);
     shift = (2u - (page >> 7)) & 31u;
-    clut = xport_load_le16(descriptor + 10u);
+    clut = (memcpy(&native_word_4, descriptor + 10u, sizeof(native_word_4)), native_word_4);
     x = ((page & 15u) << 6) + ((position & 255u) >> shift);
     y = ((page & 16u) << 4) + (position >> 8);
     if (clut != 0u)
         (void)sub_8001859C(clut);
-    xport_store_le16(descriptor, 0u);
+    (native_word_5 = (uint16)(0u), (void)memcpy(descriptor, &native_word_5, sizeof(native_word_5)));
     return sub_80018530(x, y);
 }
-

@@ -1,6 +1,6 @@
 #include "psx.h"
 
-/* Bind the reviewed thirteen-track disc TOC after mounting its CUE */
+/* Bind the reviewed thirteen-track catalogue for extracted MUSIC playback */
 sint32 v8_native_bind_disc_toc(void)
 {
     static const CdlLOC toc[14] =

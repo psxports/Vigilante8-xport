@@ -1,329 +1,280 @@
+#include "batch.h"
+#include "game_diagnostics.h"
 #include "psx.h"
-#include "psx_stream.h"
+#include "xport.h"
+#include "game_movie.h"
 #include "psx_press.h"
-#include "psx_spu.h"
 #include "xport_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
 
-uint32 v8_native_find_file(const char *path);
 uint32 sub_800116F4(uint32 bytes);
 uint32 sub_8001178C(uint32 count, uint32 size);
 void sub_80045088(uint32 allocation);
-uint32 sub_80017D5C(void);
+void sub_80017D5C(void);
 uint32 sub_800120D4(void);
 
-static uint32 video_callback_module;
-
-static uint32 video_state(uint32 base) { return base + 0x133C0u; }
-static uint32 *video_words(uint32 address) { return (uint32 *)psx_addr(address, 4u); }
-
-static void video_output_callback(void)
+sint32 v8_movie_data_path(const char *path, char *source, size_t capacity)
 {
-    uint32 state = video_state(video_callback_module);
-    uint32 slot, destination, mode, next, display, address;
-    sint32 x, width, height, words;
-    PSX_RECT rectangle;
-    if (r_u32(state + 76u) != 0u && StCdIntrFlag != 0)
-    {
-        StCdInterrupt();
-        StCdIntrFlag = 0;
-    }
-    slot = r_u32(state + 36u);
-    destination = r_u32(state + 28u + slot * 4u);
-    rectangle.x = (sint16)r_u16(state + 60u);
-    rectangle.y = (sint16)r_u16(state + 62u);
-    rectangle.w = (sint16)r_u16(state + 64u);
-    rectangle.h = (sint16)r_u16(state + 66u);
-    (void)LoadImagePSX(&rectangle, video_words(destination));
-    slot = r_u32(state + 36u);
-    x = (sint16)(r_u16(state + 60u) + r_u16(state + 64u));
-    width = (sint16)r_u16(state + 64u);
-    display = r_u32(state + 56u);
-    next = 1u - slot;
-    w_u32(state + 36u, next);
-    w_u16(state + 60u, (uint16)x);
-    address = state + display * 8u;
-    if (x < (sint32)(sint16)r_u16(address + 40u) + (sint32)(sint16)r_u16(address + 44u))
-    {
-        height = ((sint32)(sint16)r_u16(state + 66u) + 15) & ~15;
-        words = (width * height) >> 1;
-        mode = r_u32(state + 28u + next * 4u);
-        DecDCTout(video_words(mode), words);
-    }
-    else
-        w_u32(state + 68u, 1u);
-}
-
-static sint32 video_next_frame(uint32 base)
-{
-    uint32 state = video_state(base), count = 200000u;
-    uint32 *data = NULL, *header = NULL;
-    uint32 frame, width, slot;
-    while (StGetNext(&data, &header) != 0u)
-        if (--count == 0u)
-            return -1;
-    frame = xport_load_le32((uint8 *)header + 8u);
-    if (frame < r_u32(state + 72u))
+    size_t index;
+    uint8 character;
+    if (path == NULL || source == NULL || capacity < 6)
         return 0;
-    width = xport_load_le16((uint8 *)header + 16u);
-    if (r_u32(state + 76u) != 0u)
-        width = (width * 3u) >> 1;
-    w_u16(state + 52u, (uint16)width);
-    w_u16(state + 44u, (uint16)width);
-    width = xport_load_le16((uint8 *)header + 18u);
-    w_u16(state + 66u, (uint16)width);
-    w_u16(state + 54u, (uint16)width);
-    w_u16(state + 46u, (uint16)width);
-    slot = 1u - r_u32(state + 24u);
-    w_u32(state + 24u, slot);
-    w_u32(state + 72u, frame);
-    (void)DecDCTvlc2(data, video_words(r_u32(state + 8u + slot * 4u)),
-                   (uint16 *)psx_addr(r_u32(state), 69632u));
-    (void)StFreeRing(data);
-    return (sint32)r_u32(state + 72u);
+    source[0] = 'D';
+    source[1] = 'A';
+    source[2] = 'T';
+    source[3] = 'A';
+    source[4] = '/';
+    for (index = 0; path[index] != 0; ++index)
+    {
+        if (index >= capacity - 6)
+            return 0;
+        character = path[index];
+        if (character >= 'a' && character <= 'z')
+            character -= 'a' - 'A';
+        if (character == '\\')
+            character = '/';
+        source[index + 5] = character;
+    }
+    source[index + 5] = 0;
+    return 1;
 }
 
-static void video_start_read(const CdlLOC *location)
+typedef struct V8_MOVIE_CONTEXT
 {
-    uint8 mode = 0x80u;
-    for (;;)
+    uint32 mask;
+    uint32 prepared;
+} V8_MOVIE_CONTEXT;
+
+static void video_game_prepare(V8_MOVIE_CONTEXT *context)
+{
+    if (!context->prepared)
     {
-        while (CdControl(2u, (uint8 *)location, NULL) == 0) {}
-        while (CdControl(14u, &mode, NULL) == 0) {}
-        (void)VSync(3);
-        if (CdRead2(0x1E0) != 0)
-            return;
+        (void)sub_80017D5C();
+        context->prepared = 1;
     }
 }
 
-uint32 v8_native_shell_video_open(uint32 base, const char *path, uint32 mode,
-                         uint32 x, uint32 y, uint32 second_x, uint32 second_y,
-                         uint32 width, uint32 height)
+static sint32 video_game_frame(void *opaque, uint32 number)
 {
-    uint32 entry = v8_native_find_file(path);
-    uint32 state = video_state(base), factor = mode != 0u ? 3u : 2u;
-    uint32 frame_bytes = width * height, slice_bytes = height * (factor << 4);
-    uint32 allocation;
-    CdlLOC location;
-    if (entry == 0u)
-        return 0u;
-    (void)CdIntToPos((sint32)r_u32(entry + 12u), &location);
-    w_u32(state + 8u, sub_800116F4(frame_bytes));
-    w_u32(state + 12u, sub_800116F4(frame_bytes));
-    w_u32(state + 28u, sub_800116F4(slice_bytes));
-    allocation = sub_800116F4(slice_bytes);
-    w_u32(state + 68u, 0u);
-    w_u32(state + 32u, allocation);
-    w_u32(state + 36u, 0u);
-    w_u16(state + 40u, (uint16)x);
-    w_u16(state + 42u, (uint16)y);
-    w_u16(state + 48u, (uint16)second_x);
-    w_u32(state + 56u, 0u);
-    w_u32(state + 76u, mode);
-    w_u32(state + 72u, r_u32(state + 68u));
-    w_u16(state + 50u, (uint16)second_y);
-    w_u16(state + 64u, (uint16)(factor << 3));
-    w_u32(state, sub_800116F4(0x11000u));
-    w_u32(state + 4u, sub_800116F4(0x10000u));
-    (void)ResetCallback();
-    DecDCTReset(0);
-    DecDCTvlcBuild((uint16 *)psx_addr(r_u32(state), 69632u));
-    video_callback_module = base;
-    (void)DecDCToutCallback(video_output_callback);
-    StSetRing((uint32 *)psx_addr(r_u32(state + 4u), 65536u), 32u);
-    StSetStream(mode, 1u, 0xFFFFFFFFu, NULL, NULL);
-    video_start_read(&location);
-    while (video_next_frame(base) < 0) {}
-    return 1u;
+    video_game_prepare(opaque);
+    return 1;
 }
 
-sint32 v8_native_shell_video_advance(uint32 base)
+static sint32 video_game_tick(void *opaque)
 {
-    uint32 state = video_state(base), slot, address, count = 0x800000u;
-    sint32 width, height, words, result;
-    slot = 1u - r_u32(state + 56u);
-    w_u32(state + 68u, 0u);
-    w_u32(state + 56u, slot);
-    address = state + (slot << 3);
-    w_u16(state + 60u, r_u16(address + 40u));
-    w_u16(state + 62u, r_u16(address + 42u));
-    slot = r_u32(state + 24u);
-    DecDCTin(video_words(r_u32(state + 8u + slot * 4u)), (sint32)r_u32(state + 76u));
-    height = ((sint32)(sint16)r_u16(state + 66u) + 15) & ~15;
-    width = (sint16)r_u16(state + 64u);
-    words = (width * height) >> 1;
-    slot = r_u32(state + 36u);
-    DecDCTout(video_words(r_u32(state + 28u + slot * 4u)), words);
-    result = video_next_frame(base);
-    if (result <= 0)
-        return -1;
-    while (r_u32(state + 68u) == 0u && --count != 0u)
-        (void)DecDCToutSync(0);
-    return (sint32)r_u32(state + 56u);
+    V8_MOVIE_CONTEXT *context = opaque;
+    video_game_prepare(context);
+    if (context->mask != 0)
+        (void)sub_800120D4();
+    return 1;
 }
 
-uint32 v8_native_shell_video_close(uint32 base)
+static uint32 video_game_buttons(void *opaque, sint32 controller)
 {
-    uint32 state = video_state(base);
-    (void)DecDCToutCallback(NULL);
-    StUnSetRing();
-    (void)CdControlB(9u, NULL, NULL);
-    sub_80045088(r_u32(state + 4u));
-    sub_80045088(r_u32(state));
-    sub_80045088(r_u32(state + 8u));
-    sub_80045088(r_u32(state + 12u));
-    sub_80045088(r_u32(state + 28u));
-    sub_80045088(r_u32(state + 32u));
-    return 1u;
+    V8_MOVIE_CONTEXT *context = opaque;
+    uint32 input;
+    if (context->mask == 0)
+        return 0;
+    input = r_u32(0x80065930 + controller * 4);
+    return (context->mask & 0xFFFF) != 0 ? input & 0xFFFF : input >> 16;
 }
 
 uint32 v8_native_shell_D354(uint32 base, const char *path, uint32 mode, uint32 mask)
 {
-    uint32 state = video_state(base), display;
-    DISPENV environment;
-    if (v8_native_shell_video_open(base, path, mode, 0u, 0u, 0u, 240u, 320u, 240u) == 0u)
-        return 0u;
-    (void)sub_80017D5C();
-    for (;;)
+    V8_MOVIE_CONTEXT context = {0};
+    XportFmvPresentation presentation = {0};
+    XportFmvPlayback playback = {0};
+    uint32 held = mask & 0xFFFF, edges = mask >> 16;
+    char source[260];
+    sint32 result;
+    /* Reviewed callers use RGB24 and either held buttons or rising edges */
+    if (mode != 1 || (held != 0 && edges != 0 && held != edges))
     {
-        if (mask != 0u)
-        {
-            (void)sub_800120D4();
-            if (((r_u32(0x80065930u) | r_u32(0x80065934u)) & mask) != 0u)
-                break;
-        }
-        (void)VSync(0);
-        display = r_u32(state + 56u);
-        (void)SetDefDispEnv(&environment, 0, (sint16)(display * 240u),
-                           mode != 0u ? 480 : 320, 240);
-        environment.isrgb24 = (uint8)mode;
-        environment.disp.w = 320;
-        environment.screen.x = (sint8)r_u8(0x8006531Cu);
-        environment.screen.y = (sint8)r_u8(0x8006531Du);
-        (void)PutDispEnv(&environment);
-        (void)SetDispMask(1);
-        if (v8_native_shell_video_advance(base) < 0)
-            break;
+        V8_DEBUG_FPRINTF(stderr, "V8: unsupported fullscreen movie arguments mode=%u mask=%08X\n", mode, mask);
+        return 0;
     }
-    (void)v8_native_shell_video_close(base);
-    return 1u;
+    if (!v8_movie_data_path(path, source, sizeof(source)))
+    {
+        V8_DEBUG_FPRINTF(stderr, "V8: invalid fullscreen movie path\n");
+        return 0;
+    }
+    context.mask = mask;
+    presentation.width = 320;
+    presentation.height = 240;
+    presentation.screen_x = r_s8(0x8006531C);
+    presentation.screen_y = r_s8(0x8006531D);
+    presentation.controllers = 3;
+    presentation.skip_buttons = held | edges;
+    presentation.skip_held = held != 0;
+    presentation.context = &context;
+    presentation.frame = video_game_frame;
+    presentation.tick = video_game_tick;
+    presentation.read_buttons = video_game_buttons;
+    playback.presentation = &presentation;
+    playback.preserve_vsync = 1;
+    result = xport_fmv_play_configured(source, 0, 0, &playback);
+    if (result < 0)
+    {
+        V8_DEBUG_FPRINTF(stderr, "V8: fullscreen movie playback failed: %s\n", path);
+        return 0;
+    }
+    return result == 1 || result == 2;
 }
 
-
-void v8_native_shell_bitmap_draw_rect(uint32 base, uint32 asset, const PSX_RECT *source_rect,
-                                     const PSX_RECT *destination_rect, uint32 flags)
+static uint32 *bitmap_codec_source(uint32 address)
 {
-    uint32 workspace, rle, buffers[2], index = 0u;
-    uint32 double_buffer = ((flags >> 2) ^ 1u) & 1u;
-    uint32 rgb24 = flags & 1u, factor = rgb24 + 2u;
-    uint32 bytes, skip_bytes, previous, destination, column, row, source;
-    sint32 source_y, source_height, destination_y, destination_bottom;
-    sint32 bottom, rounded_height, skip, x, width, right, words;
+    size_t available;
+    uint32 *source = psx_addr_available(address, &available);
+    if (source == NULL || available < 12)
+        abort();
+    return source;
+}
+
+static void bitmap_upload(PSX_RECT *rectangle, uint32 source)
+{
+    size_t bytes = 0;
+    if (rectangle->w > 0 && rectangle->h > 0)
+        bytes = (size_t)rectangle->w * rectangle->h * 2;
+    LoadImagePSX(rectangle, psx_addr(source, bytes));
+}
+
+static uint32 draw_bitmap(uint32 image, uint32 asset, uint32 source_guest, const PSX_RECT *source_host, uint32 clip_guest, const PSX_RECT *clip_host, uint32 flags)
+{
+    uint32 workspace, rle, rle_bytes, buffers[2], index = 0;
+    uint32 double_buffer = ((flags >> 2) ^ 1) & 1;
+    uint32 rgb24 = flags & 1, factor = rgb24 + 2;
+    uint32 bytes, skip_bytes, previous, destination, column, row, source, result;
+    sint32 source_y, source_height, clip_y, clip_height, bottom;
+    sint32 rounded_height, skip, x, width, right, words;
     PSX_RECT rectangle;
-    destination_y = (sint16)xport_load_le16((const uint8 *)destination_rect + 2u);
-    source_y = (sint16)xport_load_le16((const uint8 *)source_rect + 2u);
-    source_height = (sint16)xport_load_le16((const uint8 *)source_rect + 6u);
-    destination_bottom = destination_y + (sint16)xport_load_le16((const uint8 *)destination_rect + 6u);
+    clip_y = clip_host ? clip_host->y : r_s16(clip_guest + 2);
+    source_y = source_host ? source_host->y : r_s16(source_guest + 2);
+    source_height = source_host ? source_host->h : r_s16(source_guest + 6);
+    clip_height = clip_host ? clip_host->h : r_s16(clip_guest + 6);
     bottom = source_y + source_height;
-    if (destination_bottom < bottom)
-        bottom = destination_bottom;
+    if (clip_y + clip_height < bottom)
+        bottom = clip_y + clip_height;
     rounded_height = (source_height + 15) & ~15;
-    workspace = sub_800116F4(0x11000u);
-    rle = sub_8001178C((uint32)DecDCTBufSize(video_words(asset)) + 64u, 4u);
-    destination_y = (sint16)xport_load_le16((const uint8 *)destination_rect + 2u);
-    source_y = (sint16)xport_load_le16((const uint8 *)source_rect + 2u);
-    skip = destination_y - source_y;
+    workspace = sub_800116F4(0x11000);
+    rle_bytes = ((image ? sub_8010638C(asset) : r_u16(asset)) + 64) * 4;
+    rle = sub_8001178C(rle_bytes / 4, 4);
+    source_y = source_host ? source_host->y : r_s16(source_guest + 2);
+    clip_y = clip_host ? clip_host->y : r_s16(clip_guest + 2);
+    skip = clip_y - source_y;
     if (skip <= 0)
         skip = 0;
-    skip_bytes = (uint32)(skip * (sint32)(factor << 4));
-    skip_bytes = (uint32)((sint32)skip_bytes / 4) << 2;
-    (void)ResetCallback();
+    skip_bytes = (skip * (factor << 4) / 4) << 2;
+    ResetCallback();
     DecDCTReset(0);
-    bytes = (uint32)(rounded_height * (sint32)(factor << 4));
-    DecDCTvlcBuild((uint16 *)psx_addr(workspace, 69632u));
-    (void)DecDCTvlc2(video_words(asset), video_words(rle),
-                   (uint16 *)psx_addr(workspace, 69632u));
+    bytes = (uint32)rounded_height * (factor << 4);
+    DecDCTvlcBuild(psx_addr(workspace, 69632));
+    DecDCTvlc2(asset ? bitmap_codec_source(asset) : NULL, psx_addr(rle, rle_bytes), psx_addr(workspace, 69632));
     sub_80045088(workspace);
-    DecDCTin(video_words(rle), (sint32)(flags & 3u));
+    DecDCTin(psx_addr(rle, rle_bytes), flags & 3);
     buffers[0] = sub_800116F4(bytes);
-    buffers[1] = double_buffer != 0u ? sub_800116F4(bytes) : 0u;
-    if (rgb24 != 0u)
-        x = ((sint32)(sint16)xport_load_le16((const uint8 *)source_rect) / 2) * 3;
-    else
-        x = xport_load_le16((const uint8 *)source_rect);
-    rectangle.x = (sint16)x;
-    source_y = (sint16)xport_load_le16((const uint8 *)source_rect + 2u);
-    destination_y = (sint16)xport_load_le16((const uint8 *)destination_rect + 2u);
-    rectangle.y = (sint16)(source_y < destination_y ? destination_y : source_y);
-    rectangle.w = (sint16)(factor << 3);
-    rectangle.h = (sint16)(bottom - rectangle.y);
-    if (rgb24 != 0u)
-        width = ((sint32)(sint16)xport_load_le16((const uint8 *)source_rect + 4u) / 2) * 3;
-    else
-        width = (sint16)xport_load_le16((const uint8 *)source_rect + 4u);
-    right = (sint32)rectangle.x + width;
-    words = (rounded_height * (sint32)(factor << 3)) / 2;
+    buffers[1] = double_buffer ? sub_800116F4(bytes) : 0;
+    x = source_host ? source_host->x : r_s16(source_guest);
+    if (rgb24)
+        x = x / 2 * 3;
+    rectangle.x = x;
+    source_y = source_host ? source_host->y : r_s16(source_guest + 2);
+    clip_y = clip_host ? clip_host->y : r_s16(clip_guest + 2);
+    rectangle.y = source_y < clip_y ? clip_y : source_y;
+    rectangle.w = factor << 3;
+    rectangle.h = bottom - rectangle.y;
+    width = source_host ? source_host->w : r_s16(source_guest + 4);
+    if (rgb24)
+        width = width / 2 * 3;
+    right = rectangle.x + width;
+    words = rounded_height * (sint32)(factor << 3) / 2;
     do
     {
-        (void)DecDCToutSync(0);
-        DecDCTout(video_words(buffers[index & 1u]), words);
-        if (double_buffer != 0u)
+        DecDCToutSync(0);
+        DecDCTout(psx_addr(buffers[index & 1], bytes), words);
+        if (double_buffer)
         {
             ++index;
-            if (index == 1u)
+            if (index == 1)
                 continue;
         }
         else
-            (void)DecDCToutSync(0);
-        (void)DrawSync(0);
-        (void)LoadImagePSX(&rectangle, video_words(buffers[index & 1u] + skip_bytes));
-        rectangle.x = (sint16)((uint16)rectangle.x + (uint16)rectangle.w);
-    } while ((sint32)rectangle.x < right - (sint32)rectangle.w);
-    (void)DecDCToutSync(0);
-    if (right - (sint32)rectangle.x == (sint32)rectangle.w)
+        {
+            DecDCToutSync(0);
+        }
+        DrawSync(0);
+        bitmap_upload(&rectangle, buffers[index & 1] + skip_bytes);
+        rectangle.x += rectangle.w;
+    } while (rectangle.x < right - rectangle.w);
+    DecDCToutSync(0);
+    if (right - rectangle.x == rectangle.w)
     {
         previous = buffers[(~index) & double_buffer];
-        (void)LoadImagePSX(&rectangle, video_words(previous + skip_bytes));
+        bitmap_upload(&rectangle, previous + skip_bytes);
     }
     else
     {
-        previous = buffers[(~index) & 1u] + skip_bytes;
-        destination = buffers[index & 1u];
+        previous = buffers[(~index) & 1] + skip_bytes;
+        destination = buffers[index & 1];
         rectangle.w = 1;
         column = previous;
-        while ((sint32)rectangle.x < right)
+        while (rectangle.x < right)
         {
             source = column;
-            column += 2u;
-            for (row = 0u; (sint32)row < (sint32)rectangle.h; ++row)
+            column += 2;
+            for (row = 0; (sint32)row < rectangle.h; ++row)
             {
-                w_u16(destination + row * 2u, r_u16(source));
-                source += 32u;
+                w_u16(destination + row * 2, r_u16(source));
+                source += 32;
             }
-            (void)LoadImagePSX(&rectangle, video_words(destination));
-            rectangle.x = (sint16)((uint16)rectangle.x + 1u);
+            bitmap_upload(&rectangle, destination);
+            ++rectangle.x;
         }
     }
-    (void)DrawSync(0);
+    result = DrawSync(0);
     sub_80045088(rle);
     sub_80045088(buffers[0]);
     sub_80045088(buffers[1]);
+    return result;
 }
 
-void v8_native_shell_bitmap_draw(uint32 base,uint32 asset,uint32 source_rect,uint32 destination_rect,uint32 flags)
+void v8_native_shell_bitmap_draw_rect(uint32 base, uint32 asset, const PSX_RECT *source, const PSX_RECT *clip, uint32 flags)
 {
-    v8_native_shell_bitmap_draw_rect(base,asset,
-        (const PSX_RECT *)psx_addr(source_rect,sizeof(PSX_RECT)),
-        (const PSX_RECT *)psx_addr(destination_rect,sizeof(PSX_RECT)),flags);
+    FUNCTION_MARKER(0x0000D7C4, "SHELL.DLL");
+    draw_bitmap(0, asset, 0, source, 0, clip, flags);
 }
 
-void v8_native_shell_DC18(uint32 base,uint32 asset,uint32 x,uint32 y,uint32 flags)
+void v8_native_shell_bitmap_draw(uint32 base, uint32 asset, uint32 source, uint32 clip, uint32 flags)
 {
+    FUNCTION_MARKER(0x0000D7C4, "SHELL.DLL");
+    draw_bitmap(0, asset, source, NULL, clip, NULL, flags);
+}
+
+uint32 sub_8010D7C4(uint32 stream, uint32 rectangle, uint32 clip, uint32 flags)
+{
+    FUNCTION_MARKER(0x0000D7C4, "SHELL.DLL");
+    return draw_bitmap(0, stream, rectangle, NULL, clip, NULL, flags);
+}
+
+uint32 sub_80105CA4(uint32 stream, uint32 rectangle, uint32 clip, uint32 flags)
+{
+    FUNCTION_MARKER(0x00005CA4, "LOAD.DLL");
+    return draw_bitmap(1, stream, rectangle, NULL, clip, NULL, flags);
+}
+
+uint32 v8_native_load_5CA4(uint32 stream, const PSX_RECT *rectangle, uint32 guest_clip, const PSX_RECT *host_clip, uint32 flags)
+{
+    FUNCTION_MARKER(0x00005CA4, "LOAD.DLL");
+    return draw_bitmap(1, stream, 0, rectangle, guest_clip, host_clip, flags);
+}
+
+uint32 sub_8010DC18(uint32 base, uint32 asset, uint32 x, uint32 y, uint32 flags)
+{
+    FUNCTION_MARKER(0x0000DC18, "SHELL.DLL");
     PSX_RECT rectangle;
-    rectangle.x=(sint16)x;
-    rectangle.y=(sint16)y;
-    rectangle.w=(sint16)r_u16(asset);
-    rectangle.h=(sint16)r_u16(asset+2u);
-    v8_native_shell_bitmap_draw_rect(base,asset+4u,&rectangle,&rectangle,flags);
+    rectangle.x = (sint16)x;
+    rectangle.y = (sint16)y;
+    rectangle.w = (sint16)r_u16(asset);
+    rectangle.h = (sint16)r_u16(asset + 2);
+    return draw_bitmap(0, asset + 4, 0, &rectangle, 0, &rectangle, flags);
 }

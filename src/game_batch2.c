@@ -1,4 +1,8 @@
+#include "batch.h"
+#include <string.h>
+#include "game_diagnostics.h"
 #include "psx.h"
+#include "game_asset_stream.h"
 #include "psx_spu.h"
 #include "xport_trace.h"
 #include <stdio.h>
@@ -12,8 +16,6 @@ uint32 sub_800466F4(uint32 source, uint32 bytes);
 uint32 sub_80015A00(void);
 void sub_80017E0C(void);
 uint32 sub_80017DB4(uint32 node);
-uint32 sub_800156D4(void);
-void sub_80015798(void);
 uint32 sub_80044C44(uint32 destination, uint32 source, uint32 bytes);
 void sub_80045088(uint32 address);
 uint32 sub_8001A8FC(uint32 asset);
@@ -22,13 +24,11 @@ uint32 sub_80044360(uint32 path);
 uint32 sub_800159B4(uint32 path);
 uint32 sub_800441F8(void);
 uint32 sub_800116F4(uint32 bytes);
-uint32 sub_800157D4(uint32 path);
-sint32 sub_8001570C(sint32 sector);
 uint32 sub_80015368(uint32 path);
 uint32 xport_guest_buffer_address(void *host_buffer, size_t bytes);
 uint32 xport_guest_nonlocal_transfer(uint32 owner_entry, uint32 source_pc, uint32 target, uint32 known_gpr_mask, const uint32 *known_gpr_values);
 uint32 sub_8001A24C(uint32 rectangle);
-void sub_800126F0(void);
+uint32 sub_800126F0(void);
 uint32 sub_8001A2AC(uint32 rectangle, uint32 x, uint32 y);
 uint32 sub_8004445C(uint32 voice, uint32 table, uint32 sample);
 uint32 sub_800443C8(uint32 voice, uint32 table, uint32 sample, uint32 volume, uint32 incoming_v0);
@@ -77,8 +77,10 @@ uint32 sub_8001A640(uint32 asset, uint32 opaque)
             flags = r_u8(primitive + 3u);
             saved_primitive = primitive;
             converted = ((flags & 15u) << 2u) | ((flags & 0x80u) ? 0x40u : 0u);
-            if ((flags & 0x10u) != 0u) converted |= 2u;
-            if ((flags & 0x40u) != 0u) converted |= 0x80u;
+            if ((flags & 0x10u) != 0u)
+                converted |= 2u;
+            if ((flags & 0x40u) != 0u)
+                converted |= 0x80u;
             first = r_u16(primitive + 4u);
             second = r_u16(primitive + 6u);
             third = r_u16(primitive + 8u);
@@ -200,35 +202,38 @@ uint32 sub_80044360(uint32 path)
 
 uint32 sub_800159B4(uint32 path)
 {
-    uint32 entry, sector;
     FUNCTION_MARKER(0x800159B4u, "SLUS_005.10");
-    entry = sub_800157D4(path);
-    if (entry == 0u)
+    if (!v8_asset_stream_open_guest(path))
         return sub_80015368(path);
-    sector = r_u32(entry + 12u);
-    (void)sub_8001570C((sint32)sector);
-    w_u32(0x800659B0u, 0u);
     return 1u;
 }
 
 uint32 sub_800441F8(void)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint16 native_word_7;
+
     uint8 header[4], transfer_buffer[1024];
     uint32 count, spu_address, descriptor, cursor, value, base, index, remaining, chunk;
     FUNCTION_MARKER(0x800441F8u, "SLUS_005.10");
     v8_native_stream_read_host(header, 4u);
-    value = xport_load_le16(header + 2u);
+    value = (memcpy(&native_word_1, header + 2u, sizeof(native_word_1)), native_word_1);
     spu_address = (uint32)SpuMalloc((sint32)(((value << 3u) + 63u) & 0xFFFFFFC0u));
     if (spu_address == 0u)
         (void)sub_80015368(0x800658BCu);
-    count = (uint32)(sint32)(sint16)xport_load_le16(header);
+    count = (uint32)(sint32)(sint16)(memcpy(&native_word_2, header, sizeof(native_word_2)), native_word_2);
     descriptor = sub_800116F4((count << 2u) + 4u);
     w_u16(descriptor + 2u, spu_address >> 3u);
-    value = xport_load_le16(header);
+    value = (memcpy(&native_word_3, header, sizeof(native_word_3)), native_word_3);
     w_u16(descriptor, value);
-    count = (uint32)(sint32)(sint16)xport_load_le16(header);
+    count = (uint32)(sint32)(sint16)(memcpy(&native_word_4, header, sizeof(native_word_4)), native_word_4);
     (void)sub_80015A20(descriptor + 4u, count << 2u);
-    count = (uint32)(sint32)(sint16)xport_load_le16(header);
+    count = (uint32)(sint32)(sint16)(memcpy(&native_word_5, header, sizeof(native_word_5)), native_word_5);
     index = 0u;
     cursor = descriptor;
     while ((sint32)index < (sint32)count)
@@ -236,13 +241,13 @@ uint32 sub_800441F8(void)
         value = r_u16(cursor + 4u);
         base = r_u16(descriptor + 2u);
         w_u16(cursor + 4u, value + base);
-        count = (uint32)(sint32)(sint16)xport_load_le16(header);
+        count = (uint32)(sint32)(sint16)(memcpy(&native_word_6, header, sizeof(native_word_6)), native_word_6);
         index += 1u;
         cursor += 4u;
     }
     (void)SpuSetTransferMode(0);
     (void)SpuSetTransferStartAddr(spu_address);
-    remaining = xport_load_le16(header + 2u) << 3u;
+    remaining = (memcpy(&native_word_7, header + 2u, sizeof(native_word_7)), native_word_7) << 3u;
     while (remaining != 0u)
     {
         chunk = ((sint32)remaining < 1024) ? remaining : 1024u;
@@ -259,83 +264,13 @@ uint32 sub_800441F8(void)
 
 uint32 sub_80015A20(uint32 destination, uint32 bytes)
 {
-    uint32 position, offset, chunk, source, target, end, left, right, address, shift, index;
-    uint32 words[4];
     FUNCTION_MARKER(0x80015A20u, "SLUS_005.10");
-    position = r_u32(0x800659B0u);
-    offset = position & 2047u;
-    if (offset != 0u)
+    if (!v8_asset_stream_read_guest(destination, bytes))
     {
-        chunk = (0u - position) & 2047u;
-        if ((sint32)bytes < (sint32)chunk)
-            chunk = bytes;
-        source = r_u32(0x800659A0u);
-        (void)sub_80044C44(destination, source + offset, chunk);
-        position = r_u32(0x800659B0u);
-        destination += chunk;
-        bytes -= chunk;
-        w_u32(0x800659B0u, position + chunk);
+        V8_DEBUG_FPRINTF(stderr, "Asset stream read failed: destination=%08X bytes=%u\n", destination, bytes);
+        abort();
     }
-    while ((sint32)bytes >= 2048)
-    {
-        source = sub_800156D4();
-        target = destination;
-        end = source + 2048u;
-        if (((source | destination) & 3u) != 0u)
-        {
-            do
-            {
-                for (index = 0u; index != 4u; ++index)
-                {
-                    address = source + index * 4u;
-                    shift = (3u - ((address + 3u) & 3u)) * 8u;
-                    left = r_u32((address + 3u) & ~3u) << shift;
-                    shift = (address & 3u) * 8u;
-                    right = r_u32(address & ~3u);
-                    words[index] = (left & ~(0xFFFFFFFFu >> shift)) | (right >> shift);
-                }
-                for (index = 0u; index != 4u; ++index)
-                {
-                    address = target + index * 4u;
-                    shift = (3u - ((address + 3u) & 3u)) * 8u;
-                    (void)xport_memory_write((address + 3u) & ~3u, 4u, words[index] >> shift, (1u << (((address + 3u) & 3u) + 1u)) - 1u);
-                    shift = (address & 3u) * 8u;
-                    (void)xport_memory_write(address & ~3u, 4u, words[index] << shift, (15u << (address & 3u)) & 15u);
-                }
-                source += 16u;
-                target += 16u;
-            } while (source != end);
-        }
-        else
-        {
-            do
-            {
-                words[0] = r_u32(source);
-                words[1] = r_u32(source + 4u);
-                words[2] = r_u32(source + 8u);
-                words[3] = r_u32(source + 12u);
-                w_u32(target, words[0]);
-                w_u32(target + 4u, words[1]);
-                w_u32(target + 8u, words[2]);
-                w_u32(target + 12u, words[3]);
-                source += 16u;
-                target += 16u;
-            } while (source != end);
-        }
-        position = r_u32(0x800659B0u);
-        destination += 2048u;
-        bytes -= 2048u;
-        w_u32(0x800659B0u, position + 2048u);
-    }
-    if (bytes != 0u)
-    {
-        source = sub_800156D4();
-        w_u32(0x800659A0u, source);
-        (void)sub_80044C44(destination, source, bytes);
-        position = r_u32(0x800659B0u);
-        w_u32(0x800659B0u, position + bytes);
-    }
-    return 1u;
+    return 1;
 }
 
 uint32 v8_native_spu_write_host(const void *source, uint32 bytes)
@@ -346,7 +281,7 @@ uint32 v8_native_spu_write_host(const void *source, uint32 bytes)
     (void)spu_write_host(source, count);
     if (spu_transfer_failed())
     {
-        fprintf(stderr, "SPU host upload failed: bytes %u\n", count);
+        V8_DEBUG_FPRINTF(stderr, "SPU host upload failed: bytes %u\n", count);
         abort();
     }
     if (r_u32(0x8005EE0Cu) == 0u)
@@ -369,20 +304,20 @@ uint32 sub_800466F4(uint32 source, uint32 bytes)
 uint32 sub_80015A00(void)
 {
     FUNCTION_MARKER(0x80015A00u, "SLUS_005.10");
-    sub_80015798();
-    return 1u;
+    v8_asset_stream_close();
+    return 1;
 }
 
 void sub_80017E0C(void)
 {
     uint32 root;
-    FUNCTION_MARKER(0x80017E0Cu, "SLUS_005.10");
-    root = r_u32(0x800659C8u);
-    if (root != 0u)
+    FUNCTION_MARKER(0x80017E0C, "SLUS_005.10");
+    root = r_u32(0x800659C8);
+    if (root != 0)
     {
-        w_u32(0x800659CCu, 0u);
+        w_u32(0x800659CC, 0);
         (void)sub_80017DB4(root);
-        w_u32(0x800659C8u, 0u);
+        w_u32(0x800659C8, 0);
     }
     return;
 }
@@ -390,13 +325,13 @@ void sub_80017E0C(void)
 uint32 sub_80017DB4(uint32 node)
 {
     uint32 result, child;
-    FUNCTION_MARKER(0x80017DB4u, "SLUS_005.10");
-    result = (uint32)((r_u32(node + 8u) - 2u) < 2u);
-    if (result != 0u)
+    FUNCTION_MARKER(0x80017DB4, "SLUS_005.10");
+    result = (r_u32(node + 8) - 2) < 2;
+    if (result != 0)
     {
-        child = r_u32(node + 16u);
+        child = r_u32(node + 16);
         (void)sub_80017DB4(child);
-        child = r_u32(node + 20u);
+        child = r_u32(node + 20);
         result = sub_80017DB4(child);
     }
     sub_80045088(node);
@@ -405,9 +340,12 @@ uint32 sub_80017DB4(uint32 node)
 
 uint32 v8_native_1A24C(const PSX_RECT *rectangle)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+
     uint32 width, height, node, x, y;
-    width = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 4u);
-    height = (uint32)(sint32)(sint16)xport_load_le16((const uint8 *)rectangle + 6u);
+    width = (uint32)(sint32)(sint16)(memcpy(&native_word_1, (const uint8 *)rectangle + 4u, sizeof(native_word_1)), native_word_1);
+    height = (uint32)(sint32)(sint16)(memcpy(&native_word_2, (const uint8 *)rectangle + 6u, sizeof(native_word_2)), native_word_2);
     node = sub_80018124(width, height, 1u, 1u, 1u, 1u);
     x = (uint32)(sint32)(sint16)r_u16(node);
     y = (uint32)(sint32)(sint16)r_u16(node + 2u);
@@ -417,16 +355,22 @@ uint32 v8_native_1A24C(const PSX_RECT *rectangle)
 
 uint32 sub_8001A24C(uint32 rectangle)
 {
+    uint32 node;
+    sint32 width, height, target_x, target_y;
     FUNCTION_MARKER(0x8001A24Cu, "SLUS_005.10");
-    return v8_native_1A24C((const PSX_RECT *)psx_addr(rectangle, sizeof(PSX_RECT)));
+    width = r_s16(rectangle + 4u);
+    height = r_s16(rectangle + 6u);
+    node = sub_80018124(width, height, 1u, 1u, 1u, 1u);
+    target_x = r_s16(node);
+    target_y = r_s16(node + 2u);
+    (void)MoveImage((PSX_RECT *)psx_addr(rectangle, sizeof(PSX_RECT)), target_x, target_y);
+    return node;
 }
 
-void sub_800126F0(void)
+uint32 sub_800126F0(void)
 {
     FUNCTION_MARKER(0x800126F0u, "SLUS_005.10");
-    /* Service asynchronous IRQs while the native caller waits for input */
-    psx_native_poll_events();
-    (void)sub_800120D4();
+    return sub_800120D4();
 }
 
 uint32 sub_8001A2AC(uint32 rectangle, uint32 x, uint32 y)
@@ -595,24 +539,33 @@ uint32 sub_80016DA8(uint32 destination)
 
 MATRIX *v8_native_16DA8(MATRIX *destination)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+    uint32 native_word_4;
+    uint32 native_word_5;
+    uint32 native_word_6;
+    uint32 native_word_7;
+    uint32 native_word_8;
+
     uint32 first, second, third;
     uint8 *bytes = (uint8 *)destination;
     first = r_u32(0x800568B4u);
     second = r_u32(0x800568B8u);
     third = r_u32(0x800568BCu);
-    xport_store_le32(bytes, first);
-    xport_store_le32(bytes + 4u, second);
-    xport_store_le32(bytes + 8u, third);
+    (native_word_1 = (uint32)(first), (void)memcpy(bytes, &native_word_1, sizeof(native_word_1)));
+    (native_word_2 = (uint32)(second), (void)memcpy(bytes + 4u, &native_word_2, sizeof(native_word_2)));
+    (native_word_3 = (uint32)(third), (void)memcpy(bytes + 8u, &native_word_3, sizeof(native_word_3)));
     first = r_u32(0x800568C0u);
     second = r_u32(0x800568C4u);
     third = r_u32(0x800568C8u);
-    xport_store_le32(bytes + 12u, first);
-    xport_store_le32(bytes + 16u, second);
-    xport_store_le32(bytes + 20u, third);
+    (native_word_4 = (uint32)(first), (void)memcpy(bytes + 12u, &native_word_4, sizeof(native_word_4)));
+    (native_word_5 = (uint32)(second), (void)memcpy(bytes + 16u, &native_word_5, sizeof(native_word_5)));
+    (native_word_6 = (uint32)(third), (void)memcpy(bytes + 20u, &native_word_6, sizeof(native_word_6)));
     first = r_u32(0x800568CCu);
     second = r_u32(0x800568D0u);
-    xport_store_le32(bytes + 24u, first);
-    xport_store_le32(bytes + 28u, second);
+    (native_word_7 = (uint32)(first), (void)memcpy(bytes + 24u, &native_word_7, sizeof(native_word_7)));
+    (native_word_8 = (uint32)(second), (void)memcpy(bytes + 28u, &native_word_8, sizeof(native_word_8)));
     return destination;
 }
 
@@ -637,6 +590,10 @@ uint32 sub_8001D3D8(void)
 
 static uint32 native_matrix_apply_host(uint32 matrix, const uint8 *vector, uint32 destination)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+
     uint32 words[5];
     uint32 x, y, z, high_x, high_y, high_z;
     words[0] = r_u32(matrix + 0u);
@@ -649,9 +606,9 @@ static uint32 native_matrix_apply_host(uint32 matrix, const uint8 *vector, uint3
     xport_gte_write_control(2u, words[2]);
     xport_gte_write_control(3u, words[3]);
     xport_gte_write_control(4u, words[4]);
-    x = xport_load_le32(vector + 0u);
-    y = xport_load_le32(vector + 4u);
-    z = xport_load_le32(vector + 8u);
+    x = (memcpy(&native_word_1, vector + 0u, sizeof(native_word_1)), native_word_1);
+    y = (memcpy(&native_word_2, vector + 4u, sizeof(native_word_2)), native_word_2);
+    z = (memcpy(&native_word_3, vector + 8u, sizeof(native_word_3)), native_word_3);
     xport_gte_write_data(9u, (uint32)((sint32)x >> 15));
     xport_gte_write_data(10u, (uint32)((sint32)y >> 15));
     xport_gte_write_data(11u, (uint32)((sint32)z >> 15));
@@ -697,21 +654,30 @@ static uint32 native_matrix_inverse_host(const MATRIX *source, uint32 destinatio
 
 uint32 v8_native_1D9C0(const MATRIX *source, uint32 projection)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+    uint32 native_word_4;
+    uint32 native_word_5;
+    uint32 native_word_6;
+    uint32 native_word_7;
+    uint32 native_word_8;
+
     uint32 first, second, third;
-    first = xport_load_le32((const uint8 *)source + 0u);
-    second = xport_load_le32((const uint8 *)source + 4u);
-    third = xport_load_le32((const uint8 *)source + 8u);
+    first = (memcpy(&native_word_1, (const uint8 *)source + 0u, sizeof(native_word_1)), native_word_1);
+    second = (memcpy(&native_word_2, (const uint8 *)source + 4u, sizeof(native_word_2)), native_word_2);
+    third = (memcpy(&native_word_3, (const uint8 *)source + 8u, sizeof(native_word_3)), native_word_3);
     w_u32(0x8006F6E0u + 0u, first);
     w_u32(0x8006F6E0u + 4u, second);
     w_u32(0x8006F6E0u + 8u, third);
-    first = xport_load_le32((const uint8 *)source + 12u);
-    second = xport_load_le32((const uint8 *)source + 16u);
-    third = xport_load_le32((const uint8 *)source + 20u);
+    first = (memcpy(&native_word_4, (const uint8 *)source + 12u, sizeof(native_word_4)), native_word_4);
+    second = (memcpy(&native_word_5, (const uint8 *)source + 16u, sizeof(native_word_5)), native_word_5);
+    third = (memcpy(&native_word_6, (const uint8 *)source + 20u, sizeof(native_word_6)), native_word_6);
     w_u32(0x8006F6E0u + 12u, first);
     w_u32(0x8006F6E0u + 16u, second);
     w_u32(0x8006F6E0u + 20u, third);
-    first = xport_load_le32((const uint8 *)source + 24u);
-    second = xport_load_le32((const uint8 *)source + 28u);
+    first = (memcpy(&native_word_7, (const uint8 *)source + 24u, sizeof(native_word_7)), native_word_7);
+    second = (memcpy(&native_word_8, (const uint8 *)source + 28u, sizeof(native_word_8)), native_word_8);
     w_u32(0x8006F6E0u + 24u, first);
     w_u32(0x8006F6E0u + 28u, second);
     first = r_u32(0x8006F6E0u + 0u);
@@ -829,51 +795,88 @@ uint32 sub_80016DFC(uint32 source, uint32 destination)
     return destination;
 }
 
-uint32 sub_80043358(uint32 matrix, uint32 vector, uint32 destination)
+static uint32 transform_rotation_long(uint32 matrix, uint32 vector, uint32 destination, const sint32 *host_input, sint32 *host_output, const MATRIX *host_matrix)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+    uint32 native_word_4;
+    uint32 native_word_5;
+
     uint32 words[5];
     uint32 x, y, z, high_x, high_y, high_z;
-    FUNCTION_MARKER(0x80043358u, "SLUS_005.10");
-    words[0] = r_u32(matrix + 0u);
-    words[1] = r_u32(matrix + 4u);
-    words[2] = r_u32(matrix + 8u);
-    words[3] = r_u32(matrix + 12u);
-    words[4] = r_u32(matrix + 16u);
-    xport_gte_write_control(0u, words[0]);
-    xport_gte_write_control(1u, words[1]);
-    xport_gte_write_control(2u, words[2]);
-    xport_gte_write_control(3u, words[3]);
-    xport_gte_write_control(4u, words[4]);
-    x = r_u32(vector + 0u);
-    y = r_u32(vector + 4u);
-    z = r_u32(vector + 8u);
-    xport_gte_write_data(9u, (uint32)((sint32)x >> 15));
-    xport_gte_write_data(10u, (uint32)((sint32)y >> 15));
-    xport_gte_write_data(11u, (uint32)((sint32)z >> 15));
-    x &= 0x7FFFu;
-    y &= 0x7FFFu;
-    xport_gte_execute(0x41E012u);
-    z &= 0x7FFFu;
-    high_x = xport_gte_read_data(25u);
-    high_y = xport_gte_read_data(26u);
-    high_z = xport_gte_read_data(27u);
-    xport_gte_write_data(9u, x);
-    xport_gte_write_data(10u, y);
-    xport_gte_write_data(11u, z);
+    words[0] = host_matrix != NULL ? (memcpy(&native_word_1, (const uint8 *)host_matrix + 0, sizeof(native_word_1)), native_word_1) : r_u32(matrix + 0);
+    words[1] = host_matrix != NULL ? (memcpy(&native_word_2, (const uint8 *)host_matrix + 4, sizeof(native_word_2)), native_word_2) : r_u32(matrix + 4);
+    words[2] = host_matrix != NULL ? (memcpy(&native_word_3, (const uint8 *)host_matrix + 8, sizeof(native_word_3)), native_word_3) : r_u32(matrix + 8);
+    words[3] = host_matrix != NULL ? (memcpy(&native_word_4, (const uint8 *)host_matrix + 12, sizeof(native_word_4)), native_word_4) : r_u32(matrix + 12);
+    words[4] = host_matrix != NULL ? (memcpy(&native_word_5, (const uint8 *)host_matrix + 16, sizeof(native_word_5)), native_word_5) : r_u32(matrix + 16);
+    xport_gte_write_control(0, words[0]);
+    xport_gte_write_control(1, words[1]);
+    xport_gte_write_control(2, words[2]);
+    xport_gte_write_control(3, words[3]);
+    xport_gte_write_control(4, words[4]);
+    x = host_input != NULL ? host_input[0] : r_u32(vector + 0);
+    y = host_input != NULL ? host_input[1] : r_u32(vector + 4);
+    z = host_input != NULL ? host_input[2] : r_u32(vector + 8);
+    xport_gte_write_data(9, (sint32)x >> 15);
+    xport_gte_write_data(10, (sint32)y >> 15);
+    xport_gte_write_data(11, (sint32)z >> 15);
+    x &= 0x7FFF;
+    y &= 0x7FFF;
+    xport_gte_execute(0x41E012);
+    z &= 0x7FFF;
+    high_x = xport_gte_read_data(25);
+    high_y = xport_gte_read_data(26);
+    high_z = xport_gte_read_data(27);
+    xport_gte_write_data(9, x);
+    xport_gte_write_data(10, y);
+    xport_gte_write_data(11, z);
     high_x <<= 3;
     high_y <<= 3;
-    xport_gte_mvmva(0x49E012u);
+    xport_gte_mvmva(0x49E012);
     high_z <<= 3;
-    x = xport_gte_read_data(25u);
-    y = xport_gte_read_data(26u);
-    z = xport_gte_read_data(27u);
+    x = xport_gte_read_data(25);
+    y = xport_gte_read_data(26);
+    z = xport_gte_read_data(27);
     x += high_x;
     y += high_y;
     z += high_z;
-    w_u32(destination + 0u, x);
-    w_u32(destination + 4u, y);
-    w_u32(destination + 8u, z);
+    if (host_output != NULL)
+    {
+        host_output[0] = x;
+        host_output[1] = y;
+        host_output[2] = z;
+    }
+    else
+    {
+        w_u32(destination + 0, x);
+        w_u32(destination + 4, y);
+        w_u32(destination + 8, z);
+    }
     return destination;
+}
+
+uint32 sub_80043358(uint32 matrix, uint32 vector, uint32 destination)
+{
+    FUNCTION_MARKER(0x80043358, "SLUS_005.10");
+    return transform_rotation_long(matrix, vector, destination, NULL, NULL, NULL);
+}
+
+void v8_native_43358(uint32 matrix, const sint32 *source, sint32 *destination)
+{
+    transform_rotation_long(matrix, 0, 0, source, destination, NULL);
+}
+
+sint32 *v8_native_43358_guest(uint32 matrix, uint32 source, sint32 *destination)
+{
+    FUNCTION_MARKER(0x80043358, "SLUS_005.10");
+    transform_rotation_long(matrix, source, 0, NULL, destination, NULL);
+    return destination;
+}
+
+uint32 v8_native_43358_matrix(const MATRIX *matrix, uint32 source, uint32 destination)
+{
+    return transform_rotation_long(0, source, destination, NULL, NULL, matrix);
 }
 
 void sub_8004D544(uint32 projection)
@@ -885,6 +888,29 @@ void sub_8004D544(uint32 projection)
 
 uint32 sub_8001D898(uint32 matrix)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint32 native_word_7;
+    uint32 native_word_8;
+    uint32 native_word_9;
+    uint32 native_word_10;
+    uint32 native_word_11;
+    uint32 native_word_12;
+    uint32 native_word_13;
+    uint32 native_word_14;
+    uint32 native_word_15;
+    uint32 native_word_16;
+    uint32 native_word_17;
+    uint32 native_word_18;
+    uint32 native_word_19;
+    uint32 native_word_20;
+    uint32 native_word_21;
+    uint32 native_word_22;
+
     uint8 frame[96];
     uint32 projection, width, height, first, second, third, fourth, zero_index;
     FUNCTION_MARKER(0x8001D898u, "SLUS_005.10");
@@ -896,32 +922,32 @@ uint32 sub_8001D898(uint32 matrix)
     width = 0u - width;
     width += width >> 31;
     width = (uint32)((sint32)width >> 1);
-    xport_store_le16(frame + 48u, (uint16)projection);
+    (native_word_1 = (uint16)projection, (void)memcpy(frame + 48u, &native_word_1, sizeof(native_word_1)));
     projection = 0u - projection;
     height = 0u - height;
-    xport_store_le16(frame + 52u, (uint16)width);
-    xport_store_le16(frame + 58u, (uint16)width);
+    (native_word_2 = (uint16)width, (void)memcpy(frame + 52u, &native_word_2, sizeof(native_word_2)));
+    (native_word_3 = (uint16)width, (void)memcpy(frame + 58u, &native_word_3, sizeof(native_word_3)));
     height += height >> 31;
     height = (uint32)((sint32)height >> 1);
-    xport_store_le16(frame + 54u, (uint16)projection);
-    xport_store_le16(frame + 62u, (uint16)projection);
-    xport_store_le16(frame + 64u, (uint16)height);
-    first = xport_load_le32(frame + 48u);
-    second = xport_load_le32(frame + 52u);
-    third = xport_load_le32(frame + 56u);
-    fourth = xport_load_le32(frame + 60u);
-    xport_store_le32(frame + 16u, first);
-    xport_store_le32(frame + 20u, second);
-    xport_store_le32(frame + 24u, third);
-    xport_store_le32(frame + 28u, fourth);
-    first = xport_load_le32(frame + 64u);
-    second = xport_load_le32(frame + 68u);
-    third = xport_load_le32(frame + 72u);
-    fourth = xport_load_le32(frame + 76u);
-    xport_store_le32(frame + 32u, first);
-    xport_store_le32(frame + 36u, second);
-    xport_store_le32(frame + 40u, third);
-    xport_store_le32(frame + 44u, fourth);
+    (native_word_4 = (uint16)projection, (void)memcpy(frame + 54u, &native_word_4, sizeof(native_word_4)));
+    (native_word_5 = (uint16)projection, (void)memcpy(frame + 62u, &native_word_5, sizeof(native_word_5)));
+    (native_word_6 = (uint16)height, (void)memcpy(frame + 64u, &native_word_6, sizeof(native_word_6)));
+    first = (memcpy(&native_word_7, frame + 48u, sizeof(native_word_7)), native_word_7);
+    second = (memcpy(&native_word_8, frame + 52u, sizeof(native_word_8)), native_word_8);
+    third = (memcpy(&native_word_9, frame + 56u, sizeof(native_word_9)), native_word_9);
+    fourth = (memcpy(&native_word_10, frame + 60u, sizeof(native_word_10)), native_word_10);
+    (native_word_11 = (uint32)(first), (void)memcpy(frame + 16u, &native_word_11, sizeof(native_word_11)));
+    (native_word_12 = (uint32)(second), (void)memcpy(frame + 20u, &native_word_12, sizeof(native_word_12)));
+    (native_word_13 = (uint32)(third), (void)memcpy(frame + 24u, &native_word_13, sizeof(native_word_13)));
+    (native_word_14 = (uint32)(fourth), (void)memcpy(frame + 28u, &native_word_14, sizeof(native_word_14)));
+    first = (memcpy(&native_word_15, frame + 64u, sizeof(native_word_15)), native_word_15);
+    second = (memcpy(&native_word_16, frame + 68u, sizeof(native_word_16)), native_word_16);
+    third = (memcpy(&native_word_17, frame + 72u, sizeof(native_word_17)), native_word_17);
+    fourth = (memcpy(&native_word_18, frame + 76u, sizeof(native_word_18)), native_word_18);
+    (native_word_19 = (uint32)(first), (void)memcpy(frame + 32u, &native_word_19, sizeof(native_word_19)));
+    (native_word_20 = (uint32)(second), (void)memcpy(frame + 36u, &native_word_20, sizeof(native_word_20)));
+    (native_word_21 = (uint32)(third), (void)memcpy(frame + 40u, &native_word_21, sizeof(native_word_21)));
+    (native_word_22 = (uint32)(fourth), (void)memcpy(frame + 44u, &native_word_22, sizeof(native_word_22)));
     (void)VectorNormalSS((SVECTOR *)(frame + 16u), (SVECTOR *)(frame + 16u));
     (void)VectorNormalSS((SVECTOR *)(frame + 22u), (SVECTOR *)(frame + 22u));
     (void)VectorNormalSS((SVECTOR *)(frame + 28u), (SVECTOR *)(frame + 28u));
@@ -939,29 +965,34 @@ uint32 sub_80016E64(uint32 matrix)
     reciprocal = root == 0u ? 0xFFFFFFFFu : (uint32)((sint64)0x1000000 / (sint32)root);
     x = (uint32)(sint32)(sint16)r_u16(matrix);
     first = x * reciprocal;
-    if ((sint32)first < 0) first += 4095u;
+    if ((sint32)first < 0)
+        first += 4095u;
     z = (uint32)(sint32)(sint16)r_u16(matrix + 12u);
     second = z * reciprocal;
     nx = (uint32)((sint32)first >> 12);
-    if ((sint32)second < 0) second += 4095u;
+    if ((sint32)second < 0)
+        second += 4095u;
     w_u16(matrix + 16u, root);
     a = (uint32)(sint32)(sint16)r_u16(matrix + 6u);
     b = (uint32)(sint32)(sint16)r_u16(matrix + 10u);
     nz = (uint32)((sint32)second >> 12);
     result = nx * a - nz * b;
     w_u16(matrix + 12u, 0u);
-    if ((sint32)result < 0) result += 4095u;
+    if ((sint32)result < 0)
+        result += 4095u;
     b = (uint32)(sint32)(sint16)r_u16(matrix + 10u);
     first = (uint32)((sint32)result >> 12);
     result = nz * a + nx * b;
     w_u16(matrix + 6u, first);
-    if ((sint32)result < 0) result += 4095u;
+    if ((sint32)result < 0)
+        result += 4095u;
     x = (uint32)(sint32)(sint16)r_u16(matrix);
     z = (uint32)(sint32)(sint16)r_u16(matrix + 4u);
     first = (uint32)((sint32)result >> 12);
     result = nx * x - nz * z;
     w_u16(matrix + 10u, first);
-    if ((sint32)result < 0) result += 4095u;
+    if ((sint32)result < 0)
+        result += 4095u;
     w_u16(matrix, (uint32)((sint32)result >> 12));
     w_u16(matrix + 4u, 0u);
     return matrix;
@@ -974,7 +1005,7 @@ uint32 sub_8001D370(void)
     offset = r_u32(0x80065308u) << 14u;
     w_u32(0x8005E93Cu, 0x8005693Cu + offset);
     w_u32(0x8005E940u, 0x8005A93Cu + offset);
-    SetLightMatrix((MATRIX *)psx_addr(0x8006F760u, sizeof(MATRIX)));
+    SetColorMatrix((MATRIX *)psx_addr(0x8006F760u, sizeof(MATRIX)));
     SetBackColor(64, 64, 64);
     projection = r_u32(0x800659D8u);
     return SetFogNearFar(2048, 8192, (sint32)projection);
@@ -982,25 +1013,25 @@ uint32 sub_8001D370(void)
 
 uint32 sub_8001A1E8(uint32 x, uint32 y, uint32 width, uint32 height)
 {
-    uint8 rectangle_bytes[8];
-    uint32 node, target_x, target_y, guest_rectangle;
+    PSX_RECT rectangle;
+    uint32 node;
+    sint32 target_x, target_y;
     FUNCTION_MARKER(0x8001A1E8u, "SLUS_005.10");
-    xport_store_le16(rectangle_bytes, (uint16)x);
-    xport_store_le16(rectangle_bytes + 2u, (uint16)y);
-    xport_store_le16(rectangle_bytes + 4u, (uint16)width);
-    xport_store_le16(rectangle_bytes + 6u, (uint16)height);
+    rectangle.x = (sint16)x;
+    rectangle.y = (sint16)y;
+    rectangle.w = (sint16)width;
+    rectangle.h = (sint16)height;
     node = sub_80018124(width, height, 1u, 1u, 1u, 1u);
-    target_x = (uint32)(sint32)(sint16)r_u16(node);
-    target_y = (uint32)(sint32)(sint16)r_u16(node + 2u);
-    guest_rectangle = xport_guest_buffer_address(rectangle_bytes, sizeof(rectangle_bytes));
-    (void)MoveImage((PSX_RECT *)psx_addr(guest_rectangle, sizeof(PSX_RECT)), (sint32)target_x, (sint32)target_y);
+    target_x = r_s16(node);
+    target_y = r_s16(node + 2u);
+    (void)MoveImage(&rectangle, target_x, target_y);
     return node;
 }
 
 uint32 sub_80043CE0(uint32 track)
 {
     uint8 parameter[8];
-    uint32 state, index, source, address, shift, left, value, guest_parameter;
+    uint32 state, index, source, address, shift, left, value;
     sint32 position;
     FUNCTION_MARKER(0x80043CE0u, "SLUS_005.10");
     state = r_u32(0x800658B0u);
@@ -1017,10 +1048,9 @@ uint32 sub_80043CE0(uint32 track)
     (void)xport_memory_write(0x80065BE0u, 4u, value, 15u);
     position = sub_80049534(source + 4u);
     w_u32(0x80065BE4u, (uint32)position - 150u);
-    guest_parameter = xport_guest_buffer_address(parameter, sizeof(parameter));
-    (void)CdControl(14u, (uint8 *)psx_addr(guest_parameter, sizeof(parameter)), 0);
+    (void)CdControl(14u, parameter, NULL);
     (void)CdControl(3u, (uint8 *)psx_addr(0x80065BE0u, 4u), 0);
-    return CdSyncCallbackPSX(0x80043C34u);
+    return v8_native_cd_ready_register(0x80043C34u);
 }
 
 uint32 sub_8001AC44(uint32 object, uint32 index, uint32 allocation_bytes, uint32 flags)
@@ -1035,9 +1065,11 @@ uint32 sub_8001AC44(uint32 object, uint32 index, uint32 allocation_bytes, uint32
     {
         if (kind != 65535u || (flags & 4u) != 0u)
         {
-            if ((flags & 1u) == 0u) return 0u;
+            if ((flags & 1u) == 0u)
+                return 0u;
             child = r_u16(descriptor + 24u);
-            if (child == 65535u) return 0u;
+            if (child == 65535u)
+                return 0u;
             return sub_8001AC44(object, child, 128u, flags);
         }
     }
@@ -1135,40 +1167,60 @@ uint32 sub_8001AAA8(uint32 object, uint32 descriptor, uint32 allocation_bytes)
     return node;
 }
 
-
 void v8_native_16E64(MATRIX *input)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint16 native_word_7;
+    uint16 native_word_8;
+    uint16 native_word_9;
+    uint16 native_word_10;
+    uint16 native_word_11;
+    uint16 native_word_12;
+    uint16 native_word_13;
+    uint16 native_word_14;
+    uint16 native_word_15;
+
     uint32 x, z, root, reciprocal, first, second, nx, nz, a, b, result;
     uint8 *matrix = (uint8 *)input;
-    x = (uint32)(sint32)(sint16)xport_load_le16(matrix);
-    z = (uint32)(sint32)(sint16)xport_load_le16(matrix + 12u);
+    x = (uint32)(sint32)(sint16)(memcpy(&native_word_1, matrix, sizeof(native_word_1)), native_word_1);
+    z = (uint32)(sint32)(sint16)(memcpy(&native_word_2, matrix + 12u, sizeof(native_word_2)), native_word_2);
     root = SquareRoot0((sint32)(x * x + z * z));
     reciprocal = root == 0u ? 0xFFFFFFFFu : (uint32)((sint64)0x1000000 / (sint32)root);
-    x = (uint32)(sint32)(sint16)xport_load_le16(matrix);
+    x = (uint32)(sint32)(sint16)(memcpy(&native_word_3, matrix, sizeof(native_word_3)), native_word_3);
     first = x * reciprocal;
-    if ((sint32)first < 0) first += 4095u;
-    z = (uint32)(sint32)(sint16)xport_load_le16(matrix + 12u);
+    if ((sint32)first < 0)
+        first += 4095u;
+    z = (uint32)(sint32)(sint16)(memcpy(&native_word_4, matrix + 12u, sizeof(native_word_4)), native_word_4);
     second = z * reciprocal;
     nx = (uint32)((sint32)first >> 12);
-    if ((sint32)second < 0) second += 4095u;
-    xport_store_le16(matrix + 16u, (uint16)(root));
-    a = (uint32)(sint32)(sint16)xport_load_le16(matrix + 6u);
-    b = (uint32)(sint32)(sint16)xport_load_le16(matrix + 10u);
+    if ((sint32)second < 0)
+        second += 4095u;
+    (native_word_5 = (uint16)(root), (void)memcpy(matrix + 16u, &native_word_5, sizeof(native_word_5)));
+    a = (uint32)(sint32)(sint16)(memcpy(&native_word_6, matrix + 6u, sizeof(native_word_6)), native_word_6);
+    b = (uint32)(sint32)(sint16)(memcpy(&native_word_7, matrix + 10u, sizeof(native_word_7)), native_word_7);
     nz = (uint32)((sint32)second >> 12);
     result = nx * a - nz * b;
-    xport_store_le16(matrix + 12u, (uint16)(0u));
-    if ((sint32)result < 0) result += 4095u;
-    b = (uint32)(sint32)(sint16)xport_load_le16(matrix + 10u);
+    (native_word_8 = (uint16)(0u), (void)memcpy(matrix + 12u, &native_word_8, sizeof(native_word_8)));
+    if ((sint32)result < 0)
+        result += 4095u;
+    b = (uint32)(sint32)(sint16)(memcpy(&native_word_9, matrix + 10u, sizeof(native_word_9)), native_word_9);
     first = (uint32)((sint32)result >> 12);
     result = nz * a + nx * b;
-    xport_store_le16(matrix + 6u, (uint16)(first));
-    if ((sint32)result < 0) result += 4095u;
-    x = (uint32)(sint32)(sint16)xport_load_le16(matrix);
-    z = (uint32)(sint32)(sint16)xport_load_le16(matrix + 4u);
+    (native_word_10 = (uint16)(first), (void)memcpy(matrix + 6u, &native_word_10, sizeof(native_word_10)));
+    if ((sint32)result < 0)
+        result += 4095u;
+    x = (uint32)(sint32)(sint16)(memcpy(&native_word_11, matrix, sizeof(native_word_11)), native_word_11);
+    z = (uint32)(sint32)(sint16)(memcpy(&native_word_12, matrix + 4u, sizeof(native_word_12)), native_word_12);
     first = (uint32)((sint32)result >> 12);
     result = nx * x - nz * z;
-    xport_store_le16(matrix + 10u, (uint16)(first));
-    if ((sint32)result < 0) result += 4095u;
-    xport_store_le16(matrix, (uint16)((uint32)((sint32)result >> 12)));
-    xport_store_le16(matrix + 4u, (uint16)(0u));
+    (native_word_13 = (uint16)(first), (void)memcpy(matrix + 10u, &native_word_13, sizeof(native_word_13)));
+    if ((sint32)result < 0)
+        result += 4095u;
+    (native_word_14 = (uint16)((uint32)((sint32)result >> 12)), (void)memcpy(matrix, &native_word_14, sizeof(native_word_14)));
+    (native_word_15 = (uint16)(0u), (void)memcpy(matrix + 4u, &native_word_15, sizeof(native_word_15)));
 }

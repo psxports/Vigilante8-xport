@@ -1,6 +1,9 @@
+#include "batch.h"
+#include "game_diagnostics.h"
 #include "psx.h"
 #include "xport.h"
 #include "xport_trace.h"
+#include "game_asset_stream.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,8 +27,6 @@ uint32 sub_80045134(uint32 address, uint32 bytes);
 uint32 sub_80015F80(uint32 path);
 uint32 sub_80019034(uint32 asset, uint32 size);
 uint32 sub_8001BDA0(uint32 object, uint32 index, uint32 incoming_s1);
-void v8_native_187E4(uint32 image, uint8 *output);
-uint32 v8_native_18C3C(uint8 *packet, const uint8 *texture);
 uint32 v8_native_terrain_call3(uint32 callback, uint32 object, uint32 mode, uint32 value);
 void sub_80017E0C(void);
 uint32 sub_80017E3C(uint32 parent, uint32 type, uint32 x, uint32 y, uint32 width, uint32 height);
@@ -59,7 +60,6 @@ uint32 sub_80015A20(uint32, uint32);
 uint32 sub_80015BE4(void);
 uint32 sub_80015BF0(uint32, uint32);
 uint32 v8_native_15BF0(uint32 position, uint32 relative);
-uint32 sub_800156D4(void);
 uint32 sub_800441F8(void);
 uint32 sub_80017160(void);
 uint32 sub_8003FC94(uint32);
@@ -75,7 +75,6 @@ uint32 sub_80046C14(uint32, sint32, sint32);
 uint32 sub_80046D04(uint32, uint32);
 uint32 sub_80043FF0(uint32, uint32);
 void sub_800439B8(uint32, uint32, uint32, uint32);
-uint32 sub_8004C934(uint32, uint32);
 uint32 sub_8001F51C(uint32, uint32, const sint32 *, sint16 *);
 sint16 *sub_80025800(sint32, sint32, sint16 *);
 uint32 xport_guest_call4_with_registers(uint32, uint32 *);
@@ -96,150 +95,102 @@ static uint32 native3_swap32(uint32 value)
 
 void v8_native_stream_read_host(void *destination, uint32 bytes)
 {
-    uint8 *out = (uint8 *)destination;
-    uint32 position, offset, chunk, source, i;
-    position = r_u32(0x800659B0u);
-    offset = position & 2047u;
-    if (offset != 0u)
+    if (!v8_asset_stream_read_host(destination, bytes))
     {
-        chunk = (0u - position) & 2047u;
-        if ((sint32)bytes < (sint32)chunk)
-            chunk = bytes;
-        source = r_u32(0x800659A0u) + offset;
-        for (i = 0u; i < chunk; ++i)
-            out[i] = r_u8(source + i);
-        position = r_u32(0x800659B0u);
-        out += chunk;
-        bytes -= chunk;
-        w_u32(0x800659B0u, position + chunk);
-    }
-    while ((sint32)bytes >= 2048)
-    {
-        source = sub_800156D4();
-        for (i = 0u; i < 2048u; ++i)
-            out[i] = r_u8(source + i);
-        position = r_u32(0x800659B0u);
-        out += 2048u;
-        bytes -= 2048u;
-        w_u32(0x800659B0u, position + 2048u);
-    }
-    if (bytes != 0u)
-    {
-        source = sub_800156D4();
-        w_u32(0x800659A0u, source);
-        for (i = 0u; i < bytes; ++i)
-            out[i] = r_u8(source + i);
-        position = r_u32(0x800659B0u);
-        w_u32(0x800659B0u, position + bytes);
+        V8_DEBUG_FPRINTF(stderr, "Asset stream host read failed: bytes=%u\n", bytes);
+        abort();
     }
 }
 
 uint32 sub_80022524(uint32 *header, uint32 *remaining)
 {
+    uint32 native_word_1;
+    uint32 native_word_2;
+    uint32 native_word_3;
+    uint32 native_word_4;
+    uint32 native_word_5;
+    uint32 native_word_6;
+    uint32 native_word_7;
+
     uint32 header_address, remaining_address, value, length, result, bytes, tag;
     FUNCTION_MARKER(0x80022524u, "SLUS_005.10");
     header_address = xport_guest_buffer_address(header, 8u);
     remaining_address = xport_guest_buffer_address(remaining, 4u);
-    if (header_address == 0u || remaining_address == 0u)
-    {
-        fprintf(stderr, "sub_80022524 requires guest-backed ABI buffers\n");
-        abort();
-    }
-    (void)sub_80015A20(header_address, 8u);
-    value = r_u32(header_address + 4u);
+    if (header_address != 0u)
+        (void)sub_80015A20(header_address, 8u);
+    else
+        v8_native_stream_read_host(header, 8u);
+    value = header_address != 0u ? r_u32(header_address + 4u) : (memcpy(&native_word_1, (uint8 *)header + 4u, sizeof(native_word_1)), native_word_1);
     length = (value >> 24) | ((value >> 8) & 0xFF00u) | ((value & 0xFF00u) << 8) | (value << 24);
-    w_u32(header_address + 4u, length);
-    bytes = r_u32(remaining_address);
+    if (header_address != 0u)
+        w_u32(header_address + 4u, length);
+    else
+        (native_word_2 = (uint32)(length), (void)memcpy((uint8 *)header + 4u, &native_word_2, sizeof(native_word_2)));
+    bytes = remaining_address != 0u ? r_u32(remaining_address) : (memcpy(&native_word_3, remaining, sizeof(native_word_3)), native_word_3);
     result = (length + 1u) & 0xFFFFFFFEu;
-    w_u32(remaining_address, bytes - 8u - result);
-    tag = r_u32(header_address);
+    if (remaining_address != 0u)
+        w_u32(remaining_address, bytes - 8u - result);
+    else
+        (native_word_4 = (uint32)(bytes - 8u - result), (void)memcpy(remaining, &native_word_4, sizeof(native_word_4)));
+    tag = header_address != 0u ? r_u32(header_address) : (memcpy(&native_word_5, header, sizeof(native_word_5)), native_word_5);
     if (tag == 0x4D524F46u)
     {
-        (void)sub_80015A20(header_address, 4u);
-        length = r_u32(header_address + 4u);
+        if (header_address != 0u)
+            (void)sub_80015A20(header_address, 4u);
+        else
+            v8_native_stream_read_host(header, 4u);
+        length = header_address != 0u ? r_u32(header_address + 4u) : (memcpy(&native_word_6, (uint8 *)header + 4u, sizeof(native_word_6)), native_word_6);
         result = 0xFFFFFFFFu;
-        w_u32(header_address + 4u, length - 4u);
+        if (header_address != 0u)
+            w_u32(header_address + 4u, length - 4u);
+        else
+            (native_word_7 = (uint32)(length - 4u), (void)memcpy((uint8 *)header + 4u, &native_word_7, sizeof(native_word_7)));
     }
     return result;
 }
 
 uint32 sub_8002263C(uint32 bytes, uint32 prepare)
 {
+    uint32 native_word_1;
+
     uint32 sub_80015BE4(void);
     uint32 sub_80015BF0(uint32 position, uint32 origin);
-    uint32 asset = 0u, animation = 0u, sound = 0u, size, tag, object;
-    uint32 frame;
-    FUNCTION_MARKER(0x8002263Cu, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(56u);
-    w_u32(frame + 56u, bytes);
-    while (bytes != 0u)
+    uint32 asset = 0, animation = 0, sound = 0, size, tag, object;
+    uint32 header[2];
+    FUNCTION_MARKER(0x8002263C, "SLUS_005.10");
+    while (bytes != 0)
     {
-        size = sub_80022524((uint32 *)psx_addr(frame + 16u, 8u),
-            (uint32 *)psx_addr(frame + 56u, 4u));
-        tag = native3_swap32(r_u32(frame + 16u));
-        if (tag == 0x42494E20u)
+        size = sub_80022524(header, &bytes);
+        tag = native3_swap32((memcpy(&native_word_1, header, sizeof(native_word_1)), native_word_1));
+        if (tag == 0x42494E20)
         {
             asset = sub_800116F4(size);
             sub_80015A20(asset, size);
         }
-        else if (tag == 0x414E4D20u)
+        else if (tag == 0x414E4D20)
         {
             animation = sub_800116F4(size);
             sub_80015A20(animation, size);
         }
-        else if (tag == 0x534E4420u)
+        else if (tag == 0x534E4420)
         {
             size += sub_80015BE4();
             sound = sub_800441F8();
-            sub_80015BF0(size, 0u);
+            sub_80015BF0(size, 0);
         }
-        bytes = r_u32(frame + 56u);
     }
     object = sub_8001A640(asset, animation);
-    if (prepare != 0u)
+    if (prepare != 0)
         sub_8001A91C(object);
-    if (sound != 0u)
-        w_u32(object + 8u, sound);
-    xport_guest_frame_release(frame, 56u);
+    if (sound != 0)
+        w_u32(object + 8, sound);
     return object;
 }
 
 uint32 sub_80021B80(uint32 callback, uint32 asset, uint32 kind, uint32 flags)
 {
-    uint32 size = 128u, result, registers[32] = {0u};
-    FUNCTION_MARKER(0x80021B80u, "SLUS_005.10");
-    if (callback != 0u)
-    {
-        registers[4] = asset;
-        registers[5] = 7u;
-        registers[6] = kind & 0xFFFFu;
-        registers[7] = flags;
-        registers[16] = callback;
-        registers[17] = asset;
-        registers[18] = kind;
-        registers[19] = flags;
-        registers[28] = 0x80065304u;
-        registers[31] = 0x80021BBCu;
-        result = xport_guest_call_known_registers(callback, registers, 0x900F00F1u);
-        if (result != 0u)
-            return result;
-        registers[2] = 0u;
-        registers[4] = 0u;
-        registers[5] = 6u;
-        registers[6] = 0u;
-        registers[16] = callback;
-        registers[17] = asset;
-        registers[18] = kind;
-        registers[19] = flags;
-        registers[28] = 0x80065304u;
-        registers[31] = 0x80021BD0u;
-        size = xport_guest_call_known_registers(callback, registers, 0x900F0075u);
-        if (size == 0u)
-            size = 128u;
-    }
-    if (asset != 0u)
-        return sub_8001AC44(asset, kind & 0xFFFFu, size, flags);
-    return sub_8001D470(size);
+    FUNCTION_MARKER(0x80021B80, "SLUS_005.10");
+    return allocate_callback_object(callback, asset, kind, flags);
 }
 
 uint32 sub_8001AA0C(uint32 object)
@@ -335,11 +286,13 @@ uint32 sub_8002A40C(uint32 object, uint32 mode, uint32 kind)
     FUNCTION_MARKER(0x8002A40Cu, "SLUS_005.10");
     return sub_8002A350(object, mode, kind, 0x8005EA84u);
 }
+
 uint32 sub_8002A4C0(uint32 object, uint32 mode, uint32 kind)
 {
     FUNCTION_MARKER(0x8002A4C0u, "SLUS_005.10");
     return sub_8002A350(object, mode, kind, 0x8005EB38u);
 }
+
 uint32 sub_8002A52C(uint32 object, uint32 mode, uint32 kind)
 {
     FUNCTION_MARKER(0x8002A52Cu, "SLUS_005.10");
@@ -452,29 +405,32 @@ uint32 sub_80043754(uint32 matrix, uint32 scale, uint32 output)
     return matrix;
 }
 
-static uint32 native3_transform_long(uint32 matrix, uint32 input, uint32 output, uint32 subtract_translation, const sint32 *host_input, sint32 *host_output)
+static uint32 inverse_transform_vector(uint32 matrix, uint32 input, uint32 output, uint32 subtract_translation, const sint32 *host_input, sint32 *host_output)
 {
-    uint32 words[5], values[3], high[3], low[3], i;
-    for (i = 0u; i < 5u; ++i)
-        words[i] = r_u32(matrix + 4u * i);
-    xport_gte_write_control(0u, (words[0] & 0xFFFFu) | (words[1] & 0xFFFF0000u));
-    xport_gte_write_control(3u, (words[1] & 0xFFFFu) | (words[2] & 0xFFFF0000u));
-    xport_gte_write_control(1u, (words[0] & 0xFFFF0000u) | (words[3] & 0xFFFFu));
-    xport_gte_write_control(2u, (words[2] & 0xFFFFu) | (words[3] & 0xFFFF0000u));
-    xport_gte_write_control(4u, words[4]);
+    uint32 values[3], translation[3], difference, high[3], low[3], i;
+    sub_8004366C(matrix);
     for (i = 0u; i < 3u; ++i)
         values[i] = host_input != NULL ? (uint32)host_input[i] : r_u32(input + 4u * i);
-    if (subtract_translation != 0u)
-        for (i = 0u; i < 3u; ++i)
-            values[i] -= r_u32(matrix + 20u + 4u * i);
+    if (subtract_translation != 0)
+    {
+        for (i = 0; i < 3; ++i)
+            translation[i] = r_u32(matrix + 20 + 4 * i);
+        for (i = 0; i < 3; ++i)
+        {
+            difference = values[i] - translation[i];
+            if (((values[i] ^ translation[i]) & (values[i] ^ difference) & 0x80000000) != 0)
+                xport_mips_overflow_exception(0x800435E4 + 4 * i);
+            values[i] = difference;
+        }
+    }
     for (i = 0u; i < 3u; ++i)
         xport_gte_write_data(9u + i, (uint32)((sint32)values[i] >> 15));
-    xport_gte_execute(0x4A41E012u);
+    xport_gte_execute(0x0041E012u);
     for (i = 0u; i < 3u; ++i)
         high[i] = xport_gte_read_data(25u + i);
     for (i = 0u; i < 3u; ++i)
         xport_gte_write_data(9u + i, values[i] & 0x7FFFu);
-    xport_gte_execute(0x4A49E012u);
+    xport_gte_execute(0x0049E012u);
     for (i = 0u; i < 3u; ++i)
         low[i] = xport_gte_read_data(25u + i);
     for (i = 0u; i < 3u; ++i)
@@ -489,55 +445,14 @@ static uint32 native3_transform_long(uint32 matrix, uint32 input, uint32 output,
 
 uint32 sub_8004352C(uint32 matrix, uint32 input, uint32 output)
 {
-    uint32 values[3], high[3], low[3], i;
     FUNCTION_MARKER(0x8004352Cu, "SLUS_005.10");
-    sub_8004366C(matrix);
-    for (i = 0u; i < 3u; ++i)
-        values[i] = r_u32(input + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, (uint32)((sint32)values[i] >> 15));
-    xport_gte_execute(0x0041E012u);
-    for (i = 0u; i < 3u; ++i)
-        high[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, values[i] & 0x7FFFu);
-    xport_gte_execute(0x0049E012u);
-    for (i = 0u; i < 3u; ++i)
-        low[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        w_u32(output + 4u * i, low[i] + (high[i] << 3));
-    return output;
+    return inverse_transform_vector(matrix, input, output, 0u, NULL, NULL);
 }
 
 uint32 sub_800435C0(uint32 matrix, uint32 input, uint32 output)
 {
-    uint32 values[3], translation[3], high[3], low[3], i, difference;
     FUNCTION_MARKER(0x800435C0u, "SLUS_005.10");
-    sub_8004366C(matrix);
-    for (i = 0u; i < 3u; ++i)
-        values[i] = r_u32(input + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        translation[i] = r_u32(matrix + 20u + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-    {
-        difference = values[i] - translation[i];
-        if (((values[i] ^ translation[i]) & (values[i] ^ difference) & 0x80000000u) != 0u)
-            xport_mips_overflow_exception(0x800435E4u + 4u * i);
-        values[i] = difference;
-    }
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, (uint32)((sint32)values[i] >> 15));
-    xport_gte_execute(0x0041E012u);
-    for (i = 0u; i < 3u; ++i)
-        high[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, values[i] & 0x7FFFu);
-    xport_gte_execute(0x0049E012u);
-    for (i = 0u; i < 3u; ++i)
-        low[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        w_u32(output + 4u * i, low[i] + (high[i] << 3u));
-    return output;
+    return inverse_transform_vector(matrix, input, output, 1u, NULL, NULL);
 }
 
 uint32 sub_800173FC(uint32 object, uint32 delta, uint32 spin)
@@ -545,47 +460,47 @@ uint32 sub_800173FC(uint32 object, uint32 delta, uint32 spin)
     uint32 value, added, previous, product, scale, next_scale, z_rotation;
     uint32 x_velocity, y_velocity, z_velocity;
     sint32 angle_x, angle_y, angle_z;
-    FUNCTION_MARKER(0x800173FCu, "SLUS_005.10");
-    value = r_u32(object + 128u);
+    FUNCTION_MARKER(0x800173FC, "SLUS_005.10");
+    value = r_u32(object + 128);
     added = r_u32(delta);
-    w_u32(object + 128u, value + added);
-    value = r_u32(object + 132u);
-    added = r_u32(delta + 4u);
-    previous = r_u32(object + 136u);
-    w_u32(object + 132u, value + added);
-    added = r_u32(delta + 8u);
-    w_u32(object + 136u, previous + added);
-    scale = (uint32)(sint32)(sint16)r_u16(object + 156u);
+    w_u32(object + 128, value + added);
+    value = r_u32(object + 132);
+    added = r_u32(delta + 4);
+    previous = r_u32(object + 136);
+    w_u32(object + 132, value + added);
+    added = r_u32(delta + 8);
+    w_u32(object + 136, previous + added);
+    scale = r_s16(object + 156);
     added = r_u32(spin);
     product = added * scale;
-    value = r_u32(object + 144u);
-    next_scale = (uint32)(sint32)(sint16)r_u16(object + 158u);
-    w_u32(object + 144u, value + (uint32)((sint32)product / 64));
-    added = r_u32(spin + 4u);
+    value = r_u32(object + 144);
+    next_scale = r_s16(object + 158);
+    w_u32(object + 144, value + (uint32)((sint32)product / 64));
+    added = r_u32(spin + 4);
     product = added * next_scale;
-    value = r_u32(object + 148u);
-    next_scale = (uint32)(sint32)(sint16)r_u16(object + 160u);
-    w_u32(object + 148u, value + (uint32)((sint32)product / 64));
-    added = r_u32(spin + 8u);
+    value = r_u32(object + 148);
+    next_scale = r_s16(object + 160);
+    w_u32(object + 148, value + (uint32)((sint32)product / 64));
+    added = r_u32(spin + 8);
     product = added * next_scale;
-    value = r_u32(object + 152u);
-    previous = r_u32(object + 144u);
+    value = r_u32(object + 152);
+    previous = r_u32(object + 144);
     z_rotation = value + (uint32)((sint32)product / 64);
-    w_u32(object + 152u, z_rotation);
+    w_u32(object + 152, z_rotation);
     angle_x = (sint32)previous / 128;
-    angle_y = (sint32)r_u32(object + 148u) / 128;
+    angle_y = (sint32)r_u32(object + 148) / 128;
     angle_z = (sint32)z_rotation / 128;
-    sub_800439B8(object + 16u, angle_x, angle_y, angle_z);
-    x_velocity = r_u32(object + 128u);
-    value = r_u32(object + 36u);
-    y_velocity = r_u32(object + 132u);
-    w_u32(object + 36u, value + (uint32)((sint32)x_velocity / 128));
-    value = r_u32(object + 40u);
-    z_velocity = r_u32(object + 136u);
-    w_u32(object + 40u, value + (uint32)((sint32)y_velocity / 128));
-    value = r_u32(object + 44u);
-    w_u32(object + 44u, value + (uint32)((sint32)z_velocity / 128));
-    return sub_8004C934(object + 16u, object + 16u);
+    sub_800439B8(object + 16, angle_x, angle_y, angle_z);
+    x_velocity = r_u32(object + 128);
+    value = r_u32(object + 36);
+    y_velocity = r_u32(object + 132);
+    w_u32(object + 36, value + (uint32)((sint32)x_velocity / 128));
+    value = r_u32(object + 40);
+    z_velocity = r_u32(object + 136);
+    w_u32(object + 40, value + (uint32)((sint32)y_velocity / 128));
+    value = r_u32(object + 44);
+    w_u32(object + 44, value + (uint32)((sint32)z_velocity / 128));
+    return normalize_guest_matrix(object + 16, object + 16);
 }
 
 static uint32 native3_compose_matrix_host(const uint32 *left, const uint32 *right, uint32 output)
@@ -618,109 +533,91 @@ static uint32 native3_compose_matrix_host(const uint32 *left, const uint32 *righ
 
 uint32 sub_8003E2FC(uint32 object)
 {
-    uint32 frame, transform, x, z, height, result = 0u, overlay, definition;
-    uint32 normal_x, normal_y, normal_z, slope_x, slope_z, scale_x, scale_z;
-    sint16 *normal;
-    FUNCTION_MARKER(0x8003E2FCu, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(128u);
-    normal = (sint16 *)psx_addr(frame + 16u, 6u);
-    x = r_u32(object + 36u);
-    z = r_u32(object + 44u);
-    transform = r_u32(object + 112u);
+    uint32 transform, x, z, height, result = 0, overlay, definition;
+    uint32 slope_x, slope_z, scale_x, scale_z, scaled[8] = {0};
+    sint32 normal_x, normal_y, normal_z, scale[3];
+    sint16 normal[3], heading;
+    MATRIX slope = {0};
+    FUNCTION_MARKER(0x8003E2FC, "SLUS_005.10");
+    x = r_u32(object + 36);
+    z = r_u32(object + 44);
+    transform = r_u32(object + 112);
     height = sub_80025400(x, z);
-    x = r_u32(object + 36u);
-    w_u32(transform + 24u, x);
-    z = r_u32(object + 44u);
-    w_u32(transform + 32u, z);
-    overlay = r_u32(object + 116u);
-    if (overlay != 0u)
+    x = r_u32(object + 36);
+    w_u32(transform + 24, x);
+    z = r_u32(object + 44);
+    w_u32(transform + 32, z);
+    overlay = r_u32(object + 116);
+    if (overlay != 0)
     {
-        result = sub_8001F51C(overlay, height,
-            (const sint32 *)psx_addr(object + 36u, 12u), normal);
-        if (result == 0u)
+        result = sub_8001F51C(overlay, height, (const sint32 *)psx_addr(object + 36, 12), normal);
+        if (result == 0)
         {
-            overlay = r_u32(object + 120u);
-            if (overlay != 0u)
-                result = sub_8001F51C(overlay, height,
-                    (const sint32 *)psx_addr(object + 36u, 12u), normal);
+            overlay = r_u32(object + 120);
+            if (overlay != 0)
+                result = sub_8001F51C(overlay, height, (const sint32 *)psx_addr(object + 36, 12), normal);
         }
     }
-    if (result != 0u)
-        w_u32(transform + 28u, result);
+    if (result != 0)
+        w_u32(transform + 28, result);
     else
     {
-        w_u32(transform + 28u, height);
-        x = r_u32(object + 36u);
-        z = r_u32(object + 44u);
+        w_u32(transform + 28, height);
+        x = r_u32(object + 36);
+        z = r_u32(object + 44);
         sub_80025800((sint32)x, (sint32)z, normal);
     }
     definition = r_u32(transform);
-    if ((r_u16(definition) & 8u) != 0u)
+    if ((r_u16(definition) & 8) != 0)
     {
-        scale_x = r_u32(transform + 36u);
-        w_u32(frame + 24u, scale_x);
-        w_u32(frame + 28u, 0u);
-        scale_z = r_u32(transform + 40u);
-        w_u32(frame + 32u, scale_z);
-        w_u16(transform + 4u, 4096u);
-        w_u16(transform + 20u, 4096u);
-        w_u16(transform + 18u, 0u);
-        w_u16(transform + 16u, 0u);
-        w_u16(transform + 12u, 0u);
-        w_u16(transform + 8u, 0u);
-        w_u16(transform + 6u, 0u);
-        normal_x = (uint32)(sint32)(sint16)r_u16(frame + 16u);
-        normal_y = (uint32)(sint32)(sint16)r_u16(frame + 18u);
-        result = (uint32)native3_div((sint32)((0u - normal_x) << 12u), (sint32)normal_y);
-        w_u16(transform + 10u, result);
-        normal_z = (uint32)(sint32)(sint16)r_u16(frame + 20u);
-        normal_y = (uint32)(sint32)(sint16)r_u16(frame + 18u);
-        result = (uint32)native3_div((sint32)((0u - normal_z) << 12u), (sint32)normal_y);
-        w_u16(transform + 14u, result);
-        xport_guest_frame_release(frame, 128u);
+        scale[0] = r_u32(transform + 36);
+        scale[1] = 0;
+        scale[2] = r_u32(transform + 40);
+        w_u16(transform + 4, 4096);
+        w_u16(transform + 20, 4096);
+        w_u16(transform + 18, 0);
+        w_u16(transform + 16, 0);
+        w_u16(transform + 12, 0);
+        w_u16(transform + 8, 0);
+        w_u16(transform + 6, 0);
+        normal_x = normal[0];
+        normal_y = normal[1];
+        result = native3_div((sint32)((0 - (uint32)normal_x) << 12), normal_y);
+        w_u16(transform + 10, result);
+        normal_z = normal[2];
+        normal_y = normal[1];
+        result = native3_div((sint32)((0 - (uint32)normal_z) << 12), normal_y);
+        w_u16(transform + 14, result);
         return result;
     }
-    normal_x = (uint32)(sint32)(sint16)r_u16(frame + 16u);
-    normal_y = (uint32)(sint32)(sint16)r_u16(frame + 18u);
-    w_u16(frame + 40u, 4096u);
-    w_u16(frame + 56u, 4096u);
-    w_u16(frame + 54u, 0u);
-    w_u16(frame + 52u, 0u);
-    w_u16(frame + 48u, 0u);
-    w_u16(frame + 44u, 0u);
-    w_u16(frame + 42u, 0u);
-    slope_x = normal_y != 0u
-        ? (uint32)native3_div((sint32)((0u - normal_x) << 12u), (sint32)normal_y)
-        : (0u - normal_x) << 4u;
-    normal_z = (uint32)(sint32)(sint16)r_u16(frame + 20u);
-    normal_y = (uint32)(sint32)(sint16)r_u16(frame + 18u);
-    w_u16(frame + 46u, slope_x);
-    slope_z = normal_y != 0u
-        ? (uint32)native3_div((sint32)((0u - normal_z) << 12u), (sint32)normal_y)
-        : (0u - normal_z) << 4u;
-    w_u16(frame + 50u, slope_z);
-    x = (uint32)(sint32)(sint16)r_u16(object + 24u);
-    scale_x = r_u32(transform + 36u);
-    if ((sint32)x <= 0)
-        scale_x = 0u - scale_x;
-    w_u32(frame + 24u, scale_x);
-    w_u32(frame + 28u, 0u);
-    scale_z = r_u32(transform + 40u);
-    w_u32(frame + 32u, scale_z);
-    sub_80043754(object + 16u, frame + 24u, frame + 72u);
-    (void)MulMatrix0((MATRIX *)psx_addr(frame + 40u, 20u),
-        (MATRIX *)psx_addr(frame + 72u, 20u), (MATRIX *)psx_addr(transform + 4u, 20u));
-    result = transform + 4u;
-    xport_guest_frame_release(frame, 128u);
-    return result;
+    normal_x = normal[0];
+    normal_y = normal[1];
+    slope.m[0][0] = 4096;
+    slope.m[2][2] = 4096;
+    slope_x = normal_y != 0 ? native3_div((sint32)((0 - (uint32)normal_x) << 12), normal_y) : (0 - (uint32)normal_x) << 4;
+    normal_z = normal[2];
+    normal_y = normal[1];
+    slope.m[1][0] = (sint16)slope_x;
+    slope_z = normal_y != 0 ? native3_div((sint32)((0 - (uint32)normal_z) << 12), normal_y) : (0 - (uint32)normal_z) << 4;
+    slope.m[1][2] = (sint16)slope_z;
+    heading = r_s16(object + 24);
+    scale_x = r_u32(transform + 36);
+    if (heading <= 0)
+        scale_x = 0 - scale_x;
+    scale[0] = scale_x;
+    scale[1] = 0;
+    scale_z = r_u32(transform + 40);
+    scale[2] = scale_z;
+    native3_scale_matrix_host(object + 16, scale, scaled);
+    (void)MulMatrix0(&slope, (MATRIX *)scaled, (MATRIX *)psx_addr(transform + 4, 20));
+    return transform + 4;
 }
 
 uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
 {
-    uint32 object, child, node, part, definition, source, j, kind, value, flags, slot, frame, address, offset;
+    uint32 object, child, node, part, definition, source, j, kind, value, flags, slot, address, offset;
     sint32 denominator;
     FUNCTION_MARKER(0x8002E630u, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(64u);
     index &= 0xFFFFu;
     object = sub_8001AC44(asset, index, 292u, r_u32(asset + 4u) != 0u ? 8u : 0u);
     flags = r_u32(object);
@@ -730,7 +627,7 @@ uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
     w_u16(object + 12u, r_u16(table + 28u));
     value = r_u8(table + 13u);
     w_u16(object + 212u, 1024u);
-    w_u8(object + 208u, (uint8)value);
+    w_u8(object + 208u, value);
     w_u32(object + 220u, r_u32(table + 16u));
     if (r_u32(asset + 4u) != 0u)
         w_u32(object, r_u32(object) | 4u);
@@ -743,10 +640,10 @@ uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
     {
         if (r_u16(child + 6u) < 4u)
         {
-            w_u8(child + 8u, (uint8)(sub_8003FC94(child) + 1u));
-            slot = (uint32)(sint32)((sint16)r_u16(child + 6u));
+            w_u8(child + 8u, sub_8003FC94(child) + 1u);
+            slot = (sint16)r_u16(child + 6u);
             value = r_u16(table + 28u);
-            w_u16(child + 12u, (uint16)value);
+            w_u16(child + 12u, value);
             w_u32(object + 236u + (slot << 2), child);
         }
     }
@@ -776,17 +673,8 @@ uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
         /* MIPS DIV returns minus one for this positive dividend and zero divisor */
         value = denominator != 0 ? (uint32)(16777216 / denominator) : 0xFFFFFFFFu;
         w_u32(part + 148u, value);
-        value = sub_80017160();
-        w_u16(frame + 16u, value);
-        w_u16(frame + 18u, 0u);
-        w_u16(frame + 20u, (j & 1u) << 11);
-        address = frame + 16u + 3u;
-        offset = address & 3u;
-        value = r_u32(address & ~3u) << (8u * (3u - offset));
-        address = frame + 16u;
-        offset = address & 3u;
-        value = (value & (offset == 0u ? 0u : 0xFFFFFFFFu << (8u * (4u - offset)))) | (r_u32(address & ~3u) >> (8u * offset));
-        source = (uint32)r_s16(frame + 20u);
+        value = sub_80017160() & 0xFFFFu;
+        source = (j & 1u) << 11;
         address = part + 64u + 3u;
         offset = address & 3u;
         w_masked_u32(address & ~3u, value >> (8u * (3u - offset)), (1u << (offset + 1u)) - 1u);
@@ -828,7 +716,7 @@ uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
     w_masked_u32(address & ~3u, value << (8u * offset), (15u << offset) & 15u);
     w_u16(object + 160u, source);
     value = r_u16(table + 26u);
-    w_u16(object + 162u, (uint16)value);
+    w_u16(object + 162u, value);
     sub_80044EFC(object + 144u, 0u, 12u);
     value = r_u32(object + 144u);
     source = r_u32(object + 148u);
@@ -841,67 +729,88 @@ uint32 sub_8002E630(uint32 asset, uint32 index, uint32 table)
     sub_80044EFC(object + 164u, 0u, 28u);
     w_u8(object + 178u, 1u);
     w_u16(object + 172u, r_u8(table + 14u));
-    w_u16(object + 168u, (uint16)(sint16)(sint8)r_u8(table + 30u));
-    w_u16(object + 170u, (uint16)(sint16)(sint8)r_u8(table + 31u));
+    w_u16(object + 168u, (sint8)r_u8(table + 30u));
+    w_u16(object + 170u, (sint8)r_u8(table + 31u));
     value = r_u8(table + 15u);
-    w_u8(object + 180u, (uint8)value);
+    w_u8(object + 180u, value);
     /* The last original S1 value is the allocated child used by primitive creation */
     w_u32(object + 124u, sub_8001B270(object, part));
-    xport_guest_frame_release(frame, 64u);
     return object;
 }
 
 uint32 v8_native_173FC(uint32 object, const sint32 *force, const sint32 *torque)
 {
-    uint32 value, previous, product, i;
-    sint32 angles[3];
-    value = r_u32(object + 128u) + (uint32)force[0];
-    w_u32(object + 128u, value);
-    value = r_u32(object + 132u);
-    previous = r_u32(object + 136u);
-    value += (uint32)force[1];
-    w_u32(object + 132u, value);
-    w_u32(object + 136u, previous + (uint32)force[2]);
-    for (i = 0u; i < 3u; ++i)
-    {
-        product = (uint32)torque[i] * (uint32)(sint32)((sint16)r_u16(object + 156u + 2u * i));
-        value = r_u32(object + 144u + 4u * i) + (uint32)((sint32)product / 64);
-        w_u32(object + 144u + 4u * i, value);
-    }
-    for (i = 0u; i < 3u; ++i)
-        angles[i] = (sint32)r_u32(object + 144u + 4u * i) / 128;
-    sub_800439B8(object + 16u, angles[0], angles[1], angles[2]);
-    for (i = 0u; i < 3u; ++i)
-    {
-        value = r_u32(object + 36u + 4u * i) + (uint32)((sint32)r_u32(object + 128u + 4u * i) / 128);
-        w_u32(object + 36u + 4u * i, value);
-    }
-    return sub_8004C934(object + 16u, object + 16u);
+    uint32 value, added, previous, product, scale, next_scale, z_rotation;
+    uint32 x_velocity, y_velocity, z_velocity;
+    sint32 angle_x, angle_y, angle_z;
+    value = r_u32(object + 128);
+    added = force[0];
+    w_u32(object + 128, value + added);
+    value = r_u32(object + 132);
+    added = force[1];
+    previous = r_u32(object + 136);
+    w_u32(object + 132, value + added);
+    added = force[2];
+    w_u32(object + 136, previous + added);
+    scale = r_s16(object + 156);
+    added = torque[0];
+    product = added * scale;
+    value = r_u32(object + 144);
+    next_scale = r_s16(object + 158);
+    w_u32(object + 144, value + (sint32)product / 64);
+    added = torque[1];
+    product = added * next_scale;
+    value = r_u32(object + 148);
+    next_scale = r_s16(object + 160);
+    w_u32(object + 148, value + (sint32)product / 64);
+    added = torque[2];
+    product = added * next_scale;
+    value = r_u32(object + 152);
+    previous = r_u32(object + 144);
+    z_rotation = value + (sint32)product / 64;
+    w_u32(object + 152, z_rotation);
+    angle_x = (sint32)previous / 128;
+    angle_y = r_s32(object + 148) / 128;
+    angle_z = (sint32)z_rotation / 128;
+    sub_800439B8(object + 16, angle_x, angle_y, angle_z);
+    x_velocity = r_u32(object + 128);
+    value = r_u32(object + 36);
+    y_velocity = r_u32(object + 132);
+    w_u32(object + 36, value + (sint32)x_velocity / 128);
+    value = r_u32(object + 40);
+    z_velocity = r_u32(object + 136);
+    w_u32(object + 40, value + (sint32)y_velocity / 128);
+    value = r_u32(object + 44);
+    w_u32(object + 44, value + (sint32)z_velocity / 128);
+    return normalize_guest_matrix(object + 16, object + 16);
 }
 
-
-void v8_native_4352C(uint32 matrix, const sint32 *source, sint32 *destination)
+void inverse_rotate_host_vector(uint32 matrix, const sint32 *source, sint32 *destination)
 {
-    (void)native3_transform_long(matrix, 0u, 0u, 0u, source, destination);
+    (void)inverse_transform_vector(matrix, 0u, 0u, 0u, source, destination);
 }
-void v8_native_435C0(uint32 matrix, const sint32 *source, sint32 *destination)
+
+void inverse_transform_host_point(uint32 matrix, const sint32 *source, sint32 *destination)
 {
-    (void)native3_transform_long(matrix, 0u, 0u, 1u, source, destination);
+    (void)inverse_transform_vector(matrix, 0u, 0u, 1u, source, destination);
+}
+
+void v8_native_inverse_transform(uint32 matrix, uint32 source, sint32 *destination)
+{
+    (void)inverse_transform_vector(matrix, source, 0, 1, NULL, destination);
 }
 
 uint32 sub_8002A3E8(uint32 object, uint32 mode, uint32 kind);
 
-uint32 v8_native_21B80(uint32 callback, uint32 asset, uint32 kind, uint32 flags)
+uint32 allocate_callback_object(uint32 callback, uint32 asset, uint32 kind, uint32 flags)
 {
     uint32 size = 128u, result;
     if (callback != 0u)
     {
-        result = callback == 0x8002A3E8u ? sub_8002A3E8(asset, 7u, kind & 0xFFFFu) :
-            v8_native_terrain_call3(callback, asset, 7u, kind & 0xFFFFu);
+        result = callback == 0x8002A3E8u ? sub_8002A3E8(asset, 7u, kind & 0xFFFFu) : v8_native_terrain_call3(callback, asset, 7u, kind & 0xFFFFu);
         if (result != 0u)
             return result;
-        size = callback == 0x8002A3E8u ? sub_8002A3E8(0u, 6u, 0u) :
-            v8_native_terrain_call3(callback, 0u, 6u, 0u);
+        size = callback == 0x8002A3E8u ? sub_8002A3E8(0u, 6u, 0u) : v8_native_terrain_call3(callback, 0u, 6u, 0u);
         if (size == 0u)
             size = 128u;
     }
@@ -910,57 +819,58 @@ uint32 v8_native_21B80(uint32 callback, uint32 asset, uint32 kind, uint32 flags)
     return sub_8001D470(size);
 }
 
-void v8_native_4454C(uint32 voice, uint32 table, uint32 index)
+void sub_8004454C(uint32 voice, uint32 table, uint32 index)
 {
-    uint32 volume = (uint32)(sint32)(sint16)r_u16(0x80065BE8u);
+    uint32 volume;
+    FUNCTION_MARKER(0x8004454Cu, "SLUS_005.10");
+    volume = (uint32)(sint32)(sint16)r_u16(0x80065BE8u);
     sub_80044484(voice, table, index, (volume << 16) + volume);
 }
 
-void v8_native_44394(uint32 sound)
+void sub_80044394(uint32 sound)
 {
+    FUNCTION_MARKER(0x80044394u, "SLUS_005.10");
     SpuFree(r_u16(sound + 2u) << 3u);
     sub_80045088(sound);
 }
 
-void v8_native_29DEC(void)
+uint32 sub_80029DEC(void)
 {
-    uint32 buffer,index,packet;
-    for(buffer=0u;buffer<2u;++buffer)
+    uint32 buffer, index, packet;
+    FUNCTION_MARKER(0x80029DECu, "SLUS_005.10");
+    for (buffer = 0u; buffer < 2u; ++buffer)
     {
-        packet=0x800A1E24u+buffer*0x504u;
-        for(index=0u;index<16u;++index)
+        packet = 0x800A1E24u + buffer * 0x504u;
+        for (index = 0u; index < 16u; ++index)
         {
-            w_u8(packet+3u,2u);
-            w_u8(packet+7u,0x68u);
-            w_u8(packet+4u,255u);
-            w_u8(packet+5u,255u);
-            w_u8(packet+6u,255u);
-            packet+=20u;
+            w_u8(packet + 3u, 2u);
+            w_u8(packet + 7u, 0x68u);
+            w_u8(packet + 4u, 255u);
+            w_u8(packet + 5u, 255u);
+            w_u8(packet + 6u, 255u);
+            packet += 20u;
         }
     }
+    return 0u;
 }
 
-uint32 v8_native_15BF0(uint32 position, uint32 relative)
+uint32 sub_80015BF0(uint32 position, uint32 relative)
 {
-    uint32 sectors, result = 0xFFFFFFFFu;
-    if (relative != 0u)
-        position += r_u32(0x800659B0u);
-    sectors = (position >> 11) - (uint32)((sint32)r_u32(0x800659B0u) >> 11) - 1u;
-    while (sectors != 0xFFFFFFFFu)
+    FUNCTION_MARKER(0x80015BF0u, "SLUS_005.10");
+    if (!v8_asset_stream_seek(position, relative))
     {
-        --sectors;
-        result = sub_800156D4();
-        w_u32(0x800659A0u, result);
+        V8_DEBUG_FPRINTF(stderr, "Asset stream seek failed: position=%u relative=%u\n", position, relative);
+        abort();
     }
-    w_u32(0x800659B0u, position);
-    return result;
+    return 0xFFFFFFFFu;
 }
 
-void v8_native_227A4(uint32 mask)
+void sub_800227A4(uint32 mask)
 {
     const uint32 gp = 0x80065304u;
     uint32 node = 0x8006F7A0u, output = 0x800737A0u;
     uint32 index, previous, word, byte, allocation, header[2], remaining = 0u;
+    FUNCTION_MARKER(0x800227A4u, "SLUS_005.10");
     w_u32(gp + 0x76Cu, 0x80065A74u);
     w_u32(gp + 0x770u, 0u);
     w_u32(0x80065A78u, 0x80065A70u);
@@ -1018,7 +928,7 @@ void v8_native_227A4(uint32 mask)
                 if ((mask & 1u) != 0u)
                     w_u32(output, sub_8002263C(header[1], 0u));
                 else
-                    (void)v8_native_15BF0(header[1], 1u);
+                    (void)sub_80015BF0(header[1], 1u);
                 output += 4u;
                 mask >>= 1;
             }
@@ -1037,19 +947,12 @@ void v8_native_227A4(uint32 mask)
     w_u32(gp + 0x70Cu, 0u);
 }
 
-void v8_native_17FD4(uint32 clear)
+uint32 sub_80017FD4(uint32 clear)
 {
     uint32 root, left, leaf;
-    DRAWENV environment;
+    FUNCTION_MARKER(0x80017FD4u, "SLUS_005.10");
     if (clear != 0u)
-    {
-        (void)SetDefDrawEnv(&environment, 0, 0, 1024, 512);
-        environment.isbg = 1u;
-        environment.dfe = 1u;
-        (void)PutDrawEnv(&environment);
-        (void)VSync(0);
-        (void)PutDrawEnv(&environment);
-    }
+        sub_80017D5C();
     if (r_u32(0x800659C8u) != 0u)
         sub_80017E0C();
     root = sub_80017E3C(0u, 0u, 0u, 0u, 1024u, 512u);
@@ -1062,12 +965,14 @@ void v8_native_17FD4(uint32 clear)
     left = r_u32(root + 16u);
     leaf = r_u32(left + 16u);
     w_u32(leaf + 8u, 1u);
-    (void)sub_80017F4C(r_u32(root + 20u), 256u);
+    return sub_80017F4C(r_u32(root + 20u), 256u);
 }
 
-uint32 v8_native_1910C(uint32 object)
+uint32 sub_8001910C(uint32 object)
 {
-    uint32 block = r_u32(object);
+    uint32 block;
+    FUNCTION_MARKER(0x8001910Cu, "SLUS_005.10");
+    block = r_u32(object);
     return sub_80045134(block, r_u32(block));
 }
 
@@ -1100,8 +1005,9 @@ static void v8_hud_copy(uint32 destination, uint32 source, uint32 bytes)
         w_u32(destination + offset, r_u32(source + offset));
 }
 
-static void v8_hud_18D64(uint32 packets, uint32 count)
+static uint32 sub_80018D64(uint32 packets, uint32 count)
 {
+    FUNCTION_MARKER(0x80018D64u, "SLUS_005.10");
     uint32 cursor = packets + 4u, next, index, limit = count - 1u;
     for (index = 0u; (sint32)index < (sint32)limit; ++index)
     {
@@ -1113,54 +1019,76 @@ static void v8_hud_18D64(uint32 packets, uint32 count)
         }
     }
     w_u32(packets, cursor);
+    return packets;
 }
 
-static void v8_hud_18BD0(uint32 packet)
+static uint32 sub_80018BD0(uint32 packet)
 {
+    FUNCTION_MARKER(0x80018BD0u, "SLUS_005.10");
     w_u8(packet + 3u, 1u);
     w_u8(packet + 11u, 4u);
     w_u32(packet + 4u, 0xE1000400u);
     w_u8(packet + 15u, 101u);
-    (void)MargePrim(packet, packet + 8u);
+    return (uint32)MargePrim(packet, packet + 8u);
 }
 
-uint32 v8_native_2A598(void)
+uint32 sub_8002A598(void)
 {
+    uint16 native_word_1;
+    uint16 native_word_2;
+    uint16 native_word_3;
+    uint16 native_word_4;
+    uint16 native_word_5;
+    uint16 native_word_6;
+    uint16 native_word_7;
+
     const uint32 gp = 0x80065304u;
     uint32 table, index, packet, other, object, allocation, header[2], remaining = 0u;
-    uint32 texture_byte;
+    uint32 texture_byte, no_clut_context, copy_offset, copy_a, copy_b, copy_c, model_asset, model_index;
+    sint8 mode;
     uint32 weapon = 0xFFFFFFFFu;
     uint8 texture[12], second[12];
     uint8 *global_texture;
+    FUNCTION_MARKER(0x8002A598u, "SLUS_005.10");
     table = sub_80015F80(0x800656C4u);
     for (index = 0u; index < 4u; ++index)
     {
-        v8_native_187E4(table + r_u32(table + 4u + index * 4u), texture);
+        no_clut_context = index;
+        load_texture_descriptor(table + r_u32(table + 4u + index * 4u), texture, &no_clut_context);
         packet = 0x800A28A4u + index * 28u;
-        (void)v8_native_18C3C((uint8 *)psx_addr(packet, 28u), texture);
+        (void)build_native_sprite_packet((uint8 *)psx_addr(packet, 28u), texture);
         w_u8(packet + 15u, r_u8(packet + 15u) | 2u);
     }
     v8_hud_copy(0x800A2914u, 0x800A28A0u, 116u);
-    v8_hud_18D64(0x800A28A0u, 4u);
-    v8_hud_18D64(0x800A2914u, 4u);
+    sub_80018D64(0x800A28A0u, 4u);
+    sub_80018D64(0x800A2914u, 4u);
     global_texture = (uint8 *)psx_addr(0x80065BA8u, 12u);
-    v8_native_187E4(table + r_u32(table + 52u), global_texture);
+    (void)sub_800187E4(table + r_u32(table + 52u), 0x80065BA8u, 4u);
     w_u16(gp + 0x8ACu, r_u16(gp + 0x8ACu) | 0x20u);
     packet = 0x800A2FB8u;
-    (void)v8_native_18C3C((uint8 *)psx_addr(packet, 28u), global_texture);
+    (void)build_native_sprite_packet((uint8 *)psx_addr(packet, 28u), global_texture);
     index = r_u8(packet + 15u);
     texture_byte = r_u8(gp + 0x8AAu);
     w_u16(packet + 26u, 16u);
     w_u8(packet + 15u, index | 2u);
     w_u8(packet + 20u, texture_byte);
-    v8_hud_copy(packet + 28u, packet, 28u);
+    for (copy_offset = 0u; copy_offset < 24u; copy_offset += 12u)
+    {
+        copy_a = r_u32(packet + copy_offset);
+        copy_b = r_u32(packet + copy_offset + 4u);
+        copy_c = r_u32(packet + copy_offset + 8u);
+        w_u32(packet + 28u + copy_offset, copy_a);
+        w_u32(packet + 32u + copy_offset, copy_b);
+        w_u32(packet + 36u + copy_offset, copy_c);
+    }
+    w_u32(packet + 52u, r_u32(packet + 24u));
     global_texture = (uint8 *)psx_addr(0x80065B98u, 12u);
-    v8_native_187E4(table + r_u32(table + 56u), global_texture);
+    (void)sub_800187E4(table + r_u32(table + 56u), 0x80065B98u, 0x800A0000u);
     w_u16(gp + 0x89Cu, r_u16(gp + 0x89Cu) | 0x20u);
     for (index = 0u; index < 3u; ++index)
     {
         packet = 0x800A2988u + index * 56u;
-        (void)v8_native_18C3C((uint8 *)psx_addr(packet, 28u), global_texture);
+        (void)build_native_sprite_packet((uint8 *)psx_addr(packet, 28u), global_texture);
         w_u8(packet + 15u, r_u8(packet + 15u) | 2u);
         texture_byte = r_u8(packet + 21u);
         w_u16(packet + 26u, 16u);
@@ -1174,33 +1102,44 @@ uint32 v8_native_2A598(void)
         w_u8(packet + 7u, 96u);
         w_u32(packet + 12u, 0x00020002u);
     }
-    v8_native_187E4(table + r_u32(table + 28u), texture);
-    v8_native_187E4(table + r_u32(table + 24u), second);
-    xport_store_le16(texture + 8u, xport_load_le16(texture + 8u) | 0x20u);
-    xport_store_le16(second + 8u, xport_load_le16(second + 8u) | 0x20u);
+    no_clut_context = 64u;
+    load_texture_descriptor(table + r_u32(table + 28u), texture, &no_clut_context);
+    load_texture_descriptor(table + r_u32(table + 24u), second, &no_clut_context);
+    (native_word_1 = (uint16)((memcpy(&native_word_2, texture + 8u, sizeof(native_word_2)), native_word_2) | 0x20u), (void)memcpy(texture + 8u, &native_word_1, sizeof(native_word_1)));
+    (native_word_3 = (uint16)((memcpy(&native_word_4, second + 8u, sizeof(native_word_4)), native_word_4) | 0x20u), (void)memcpy(second + 8u, &native_word_3, sizeof(native_word_3)));
     for (index = 0u; index < 3u; ++index)
     {
         packet = 0x800A2AD8u + index * 56u;
         other = 0x800A2A30u + index * 56u;
-        (void)v8_native_18C3C((uint8 *)psx_addr(packet, 28u), texture);
-        (void)v8_native_18C3C((uint8 *)psx_addr(other, 28u), second);
+        (void)build_native_sprite_packet((uint8 *)psx_addr(packet, 28u), texture);
+        (void)build_native_sprite_packet((uint8 *)psx_addr(other, 28u), second);
         w_u8(packet + 15u, r_u8(packet + 15u) | 2u);
         w_u8(other + 15u, r_u8(other + 15u) | 2u);
         v8_hud_copy(packet + 28u, packet, 28u);
         v8_hud_copy(other + 28u, other, 28u);
     }
-    v8_native_187E4(table + r_u32(table + 32u), texture);
-    xport_store_le16(texture + 8u, xport_load_le16(texture + 8u) | 0x20u);
+    no_clut_context = 3u;
+    load_texture_descriptor(table + r_u32(table + 32u), texture, &no_clut_context);
+    (native_word_5 = (uint16)((memcpy(&native_word_6, texture + 8u, sizeof(native_word_6)), native_word_6) | 0x20u), (void)memcpy(texture + 8u, &native_word_5, sizeof(native_word_5)));
     packet = 0x800A2B80u;
-    (void)v8_native_18C3C((uint8 *)psx_addr(packet, 28u), texture);
+    (void)build_native_sprite_packet((uint8 *)psx_addr(packet, 28u), texture);
     index = r_u8(packet + 15u);
-    texture_byte = xport_load_le16(texture + 6u) >> 8u;
+    texture_byte = (memcpy(&native_word_7, texture + 6u, sizeof(native_word_7)), native_word_7) >> 8u;
     w_u8(packet + 15u, index | 2u);
-    v8_hud_copy(packet + 28u, packet, 28u);
+    for (copy_offset = 0u; copy_offset < 24u; copy_offset += 12u)
+    {
+        copy_a = r_u32(packet + copy_offset);
+        copy_b = r_u32(packet + copy_offset + 4u);
+        copy_c = r_u32(packet + copy_offset + 8u);
+        w_u32(packet + 28u + copy_offset, copy_a);
+        w_u32(packet + 32u + copy_offset, copy_b);
+        w_u32(packet + 36u + copy_offset, copy_c);
+    }
+    w_u32(packet + 52u, r_u32(packet + 24u));
     w_u8(gp + 0x880u, texture_byte);
     (void)sub_80045088(table);
     packet = 0x800A2828u;
-    v8_hud_18BD0(packet);
+    sub_80018BD0(packet);
     texture_byte = r_u8(packet + 15u);
     w_u8(packet + 31u, 3u);
     w_u8(packet + 35u, 96u);
@@ -1224,13 +1163,15 @@ uint32 v8_native_2A598(void)
     w_u32(gp + 0x868u, 0xE1000400u);
     for (index = 0u; index < 4u; ++index)
     {
-        object = sub_8001BDA0(r_u32(0x800737D4u), r_u8(0x8005EA5Cu + index), index);
+        model_asset = r_u32(0x800737D4u);
+        model_index = r_u8(0x8005EA5Cu + index);
+        object = sub_8001BDA0(model_asset, model_index, index);
         w_u32(0x80065B70u + index * 4u, object);
         w_u16(object, r_u16(object) | 2u);
     }
     object = sub_80019034(sub_80015F80(0x800656D0u), 34u);
     w_u32(gp + 0x87Cu, object);
-    (void)v8_native_1910C(object);
+    (void)sub_8001910C(object);
     (void)sub_800159B4(0x800656E0u);
     (void)sub_800225D4(header, &remaining);
     remaining = header[1];
@@ -1245,8 +1186,9 @@ uint32 v8_native_2A598(void)
             if (weapon == (uint32)(sint32)(sint8)r_u8(0x80065674u))
             {
                 object = sub_8002263C(header[1], 1u);
+                mode = (sint8)r_u8(gp + 0x15u);
                 w_u32(0x800737E0u, object);
-                if ((sint8)r_u8(gp + 0x15u) < 3)
+                if (mode < 3)
                 {
                     w_u32(gp + 0x8B0u, sub_8001BDA0(object, 0u, weapon));
                     break;
@@ -1265,10 +1207,10 @@ uint32 v8_native_2A598(void)
                 w_u32(object, 0u);
             }
             else
-                (void)v8_native_15BF0(header[1], 1u);
+                (void)sub_80015BF0(header[1], 1u);
         }
         else
-            (void)v8_native_15BF0(header[1], 1u);
+            (void)sub_80015BF0(header[1], 1u);
     }
     return sub_80015A00();
 }

@@ -39,7 +39,7 @@ uint32 v8_native_pad_init_direct(uint32 first_packet, uint32 second_packet)
             w_u8(owner + 93u + index, 0xFFu);
     }
     (void)sub_800541AC();
-    psx_pad_bind_owner_packets(0x800A4D28u, 0x800A4E18u);
+    psx_pad_bind_owner_packets(0x800A4D28u, 0x800A4E18u, 0x80055D34u, 0u, 0u, 0x800652A4u);
     w_u32(0x80065294u, 1u);
     return 1u;
 }

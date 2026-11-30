@@ -1,5 +1,6 @@
 #include "psx.h"
-uint32 v8_native_21B80(uint32 callback, uint32 asset, uint32 kind, uint32 flags);
+#include "batch.h"
+uint32 allocate_callback_object(uint32 callback, uint32 asset, uint32 kind, uint32 flags);
 #include "xport_trace.h"
 
 uint32 sub_8001178C(uint32 count, uint32 size);
@@ -13,8 +14,8 @@ uint32 sub_80016A20(uint32 vector);
 uint32 sub_80043358(uint32 matrix, uint32 vector, uint32 destination);
 sint32 sub_8001D748(uint32 object, const sint32 *point, sint16 *normal, uint32 *surface);
 uint32 v8_native_173FC(uint32 object, const sint32 *force, const sint32 *torque);
-void v8_native_4352C(uint32 matrix, const sint32 *source, sint32 *destination);
-void v8_native_435C0(uint32 matrix, const sint32 *source, sint32 *destination);
+void inverse_rotate_host_vector(uint32 matrix, const sint32 *source, sint32 *destination);
+void inverse_transform_host_point(uint32 matrix, const sint32 *source, sint32 *destination);
 uint32 v8_native_1BE5C(uint32 model, const MATRIX *matrix, uint32 ordering_table);
 uint32 v8_native_point_callback(uint32 target, uint32 object, uint32 event, const sint32 *point);
 
@@ -87,7 +88,7 @@ uint32 sub_8001D470(uint32 bytes)
     return sub_8001178C(bytes, 1u);
 }
 
-void v8_native_43408(uint32 matrix, uint32 vector, uint32 *destination)
+void v8_native_transform_long(uint32 matrix, uint32 vector, const sint32 *host_input, uint32 *destination)
 {
     uint32 rotation[5];
     uint32 translation[3];
@@ -96,73 +97,50 @@ void v8_native_43408(uint32 matrix, uint32 vector, uint32 *destination)
     uint32 low[3];
     uint32 i;
 
-    FUNCTION_MARKER(0x80043408u, "SLUS_005.10");
-    for (i = 0u; i < 5u; ++i)
-        rotation[i] = r_u32(matrix + 4u * i);
-    for (i = 0u; i < 5u; ++i)
+    for (i = 0; i < 5; ++i)
+        rotation[i] = r_u32(matrix + 4 * i);
+    for (i = 0; i < 5; ++i)
         xport_gte_write_control(i, rotation[i]);
-    for (i = 0u; i < 3u; ++i)
-        input[i] = r_u32(vector + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, (uint32)((sint32)input[i] >> 15));
-    xport_gte_execute(0x0041E012u);
-    for (i = 0u; i < 3u; ++i)
-        translation[i] = r_u32(matrix + 20u + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_control(5u + i, translation[i]);
-    for (i = 0u; i < 3u; ++i)
-        high[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, input[i] & 0x7FFFu);
-    xport_gte_execute(0x00498012u);
-    for (i = 0u; i < 3u; ++i)
-        low[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
+    for (i = 0; i < 3; ++i)
+        input[i] = host_input != NULL ? host_input[i] : r_u32(vector + 4 * i);
+    for (i = 0; i < 3; ++i)
+        xport_gte_write_data(9 + i, (sint32)input[i] >> 15);
+    xport_gte_execute(0x0041E012);
+    for (i = 0; i < 3; ++i)
+        translation[i] = r_u32(matrix + 20 + 4 * i);
+    for (i = 0; i < 3; ++i)
+        xport_gte_write_control(5 + i, translation[i]);
+    for (i = 0; i < 3; ++i)
+        high[i] = xport_gte_read_data(25 + i);
+    for (i = 0; i < 3; ++i)
+        xport_gte_write_data(9 + i, input[i] & 0x7FFF);
+    xport_gte_execute(0x00498012);
+    for (i = 0; i < 3; ++i)
+        low[i] = xport_gte_read_data(25 + i);
+    for (i = 0; i < 3; ++i)
         destination[i] = low[i] + (high[i] << 3);
+}
+
+void v8_native_43408(uint32 matrix, uint32 vector, uint32 *destination)
+{
+    FUNCTION_MARKER(0x80043408, "SLUS_005.10");
+    v8_native_transform_long(matrix, vector, NULL, destination);
 }
 
 uint32 sub_80043408(uint32 matrix, uint32 vector, uint32 destination)
 {
-    uint32 words[5], values[3], translation[3], high[3], low[3], i;
-    FUNCTION_MARKER(0x80043408u, "SLUS_005.10");
-    for (i = 0u; i < 5u; ++i)
-        words[i] = r_u32(matrix + 4u * i);
-    for (i = 0u; i < 5u; ++i)
-        xport_gte_write_control(i, words[i]);
-    for (i = 0u; i < 3u; ++i)
-        values[i] = r_u32(vector + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, (uint32)((sint32)values[i] >> 15));
-    xport_gte_execute(0x0041E012u);
-    for (i = 0u; i < 3u; ++i)
-        translation[i] = r_u32(matrix + 20u + 4u * i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_control(5u + i, translation[i]);
-    for (i = 0u; i < 3u; ++i)
-        high[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        xport_gte_write_data(9u + i, values[i] & 0x7FFFu);
-    xport_gte_execute(0x00498012u);
-    for (i = 0u; i < 3u; ++i)
-        low[i] = xport_gte_read_data(25u + i);
-    for (i = 0u; i < 3u; ++i)
-        w_u32(destination + 4u * i, low[i] + (high[i] << 3));
+    uint32 values[3], i;
+    FUNCTION_MARKER(0x80043408, "SLUS_005.10");
+    v8_native_43408(matrix, vector, values);
+    for (i = 0; i < 3; ++i)
+        w_u32(destination + 4 * i, values[i]);
     return destination;
 }
 
 uint32 sub_800434D0(uint32 matrix, uint32 vector, uint32 destination)
 {
-    uint32 result;
-
-    FUNCTION_MARKER(0x800434D0u, "SLUS_005.10");
-    xport_gte_write_data(0u, r_u32(vector));
-    xport_gte_write_data(1u, r_u32(vector + 4u));
-    result = sub_8004366C(matrix);
-    xport_gte_execute(0x00486012u);
-    w_u32(destination, xport_gte_read_data(9u));
-    w_u32(destination + 4u, xport_gte_read_data(10u));
-    w_u32(destination + 8u, xport_gte_read_data(11u));
-    return result;
+    FUNCTION_MARKER(0x800434D0, "SLUS_005.10");
+    return rotate_contact_normal(matrix, vector, destination, NULL);
 }
 
 uint32 sub_8002A454(uint32 object, uint32 mode, uint32 kind)
@@ -179,31 +157,27 @@ uint32 sub_8002A508(uint32 object, uint32 mode, uint32 kind)
 
 uint32 sub_8003E520(uint32 model)
 {
-    uint32 frame, object, ordering_table, result;
-    FUNCTION_MARKER(0x8003E520u, "SLUS_005.10");
-    frame = xport_guest_frame_acquire(56u);
-    (void)CompMatrixLV((MATRIX *)psx_addr(0x8006F680u, sizeof(MATRIX)),
-        (MATRIX *)psx_addr(model + 4u, sizeof(MATRIX)),
-        (MATRIX *)psx_addr(frame + 16u, sizeof(MATRIX)));
+    uint32 object, ordering_table;
+    MATRIX matrix;
+    FUNCTION_MARKER(0x8003E520, "SLUS_005.10");
+    (void)CompMatrixLV((MATRIX *)psx_addr(0x8006F680, sizeof(MATRIX)), (MATRIX *)psx_addr(model + 4, sizeof(MATRIX)), &matrix);
     object = r_u32(model);
-    ordering_table = r_u32(0x80065910u);
-    result = sub_8001BE5C(object, frame + 16u, ordering_table);
-    xport_guest_frame_release(frame, 56u);
-    return result;
+    ordering_table = r_u32(0x80065910);
+    return v8_native_1BE5C(object, &matrix, ordering_table);
 }
 
 uint32 sub_80021C20(uint32 index)
 {
-    uint32 sub_80021B80(uint32 callback, uint32 asset, uint32 kind, uint32 flags);
+    uint32 allocate_callback_object(uint32 callback, uint32 asset, uint32 kind, uint32 flags);
     uint32 offset;
     uint32 callback;
     uint32 object;
 
     FUNCTION_MARKER(0x80021C20u, "SLUS_005.10");
-    offset = (index & 0xFFFFu) << 2;
-    callback = r_u32(0x8005EC34u + offset);
-    object = r_u32(0x800737A0u + offset);
-    return sub_80021B80(callback, object, 0u, 0u);
+    offset = (index & 0xFFFF) << 2;
+    callback = r_u32(0x8005EC34 + offset);
+    object = r_u32(0x800737A0 + offset);
+    return allocate_callback_object(callback, object, 0, 0);
 }
 
 static sint32 v8_physics_add(sint32 left, sint32 right)
@@ -315,18 +289,13 @@ static void v8_physics_accumulate(V8PhysicsVectors *vectors)
 
 uint32 sub_8002F9BC(uint32 object)
 {
-    uint32 sub_8004352C(uint32 matrix, uint32 source, uint32 destination);
-    uint32 sub_800435C0(uint32 matrix, uint32 source, uint32 destination);
-    uint32 sub_80043408(uint32 matrix, uint32 source, uint32 destination);
-    uint32 sub_800434D0(uint32 matrix, uint32 source, uint32 destination);
-    uint32 sub_800173FC(uint32 object, uint32 force, uint32 torque);
-    uint32 frame, first, second, third, registers[32] = {0u};
+    uint32 frame, first, second, third;
     sint32 correction_x, correction_z, position_x, position_y, position_z;
-    sint32 normal_x, normal_y, normal_z, normal_x_velocity_sign, drag_context;
+    sint32 normal_x, normal_y, normal_z, normal_x_velocity_sign;
     uint32 normal_pointer, velocity_pointer, normal_y_velocity_sign;
     uint32 x_high, z_high, x_cross, y_cross, y_velocity;
     uint64 x_product, y_product, z_product;
-    sint32 gte_x, gte_y, gte_z, position_z_word, force_y, contact_y, correction_y;
+    sint32 gte_x, gte_y, gte_z, force_y, contact_y, correction_y;
     uint32 matrix = object + 16u;
     uint32 properties = object + 164u;
     uint32 wheel, table, surface, scratch, node, flags, callback;
@@ -368,8 +337,7 @@ uint32 sub_8002F9BC(uint32 object)
             w_u32(frame + 72u, (uint32)((sint32)r_u32(wheel + 80u)));
             scratch = 0x1F800000u + 24u * i;
             sub_80043408(matrix, frame + 64u, scratch);
-            ground = sub_8001D748(object, (const sint32 *)psx_addr(scratch, 12u),
-                (sint16 *)psx_addr(scratch + 16u, 6u), (uint32 *)psx_addr(scratch + 12u, 4u));
+            ground = sub_8001D748(object, (const sint32 *)psx_addr(scratch, 12u), (sint16 *)psx_addr(scratch + 16u, 6u), (uint32 *)psx_addr(scratch + 12u, 4u));
             w_u32(scratch + 4u, (uint32)ground);
         }
         w_u32(frame + 196u, frame + 144u);
@@ -441,13 +409,10 @@ uint32 sub_8002F9BC(uint32 object)
                 third = r_u32(velocity_pointer + 8u);
                 z_product = (uint64)(uint32)normal_z * third;
                 x_cross = (uint32)v8_physics_mul(normal_x, normal_x_velocity_sign);
-                x_high = (uint32)(x_product >> 32) + x_cross
-                    + (uint32)v8_physics_mul(value, normal_x >> 31);
+                x_high = (uint32)(x_product >> 32) + x_cross + (uint32)v8_physics_mul(value, normal_x >> 31);
                 normal_y_velocity_sign = (uint32)v8_physics_mul(normal_y, (sint32)y_velocity >> 31);
                 y_cross = (uint32)v8_physics_mul((sint32)y_velocity, normal_y >> 31);
-                z_high = (uint32)(z_product >> 32)
-                    + (uint32)v8_physics_mul(normal_z, (sint32)third >> 31)
-                    + (uint32)v8_physics_mul((sint32)third, normal_z >> 31);
+                z_high = (uint32)(z_product >> 32) + (uint32)v8_physics_mul(normal_z, (sint32)third >> 31) + (uint32)v8_physics_mul((sint32)third, normal_z >> 31);
                 w_u32(frame + 232u, x_cross);
                 first = r_u32(frame + 220u) + normal_y_velocity_sign;
                 w_u32(frame + 220u, first);
@@ -584,14 +549,13 @@ uint32 sub_8002F9BC(uint32 object)
                         friction = value;
                 }
                 surface = r_u32(frame + 208u);
-                drag_context = (sint32)surface;
                 stiffness = surface == 0u ? 0 : (sint16)r_u16(surface + 18u);
                 if (stiffness != 0)
                 {
                     value = longitudinal_speed >> 8;
                     delta = value < 0 ? v8_physics_neg(value) : value;
-                    drag_context = v8_physics_mul(v8_physics_mul(value, delta), stiffness);
-                    delta = drag_context >> 12;
+                    value = v8_physics_mul(v8_physics_mul(value, delta), stiffness);
+                    delta = value >> 12;
                     friction = v8_physics_sub(friction, delta);
                 }
                 lateral = v8_physics_neg(lateral_speed);
@@ -649,25 +613,7 @@ uint32 sub_8002F9BC(uint32 object)
                     if (value != 0 && value != 7)
                     {
                         callback = r_u32(0x80065A34u);
-                        registers[2] = callback;
-                        registers[4] = wheel;
-                        registers[5] = 9u;
-                        registers[6] = frame + 112u;
-                        registers[3] = (uint32)value;
-                        registers[7] = (uint32)correction_z;
-                        registers[16] = (uint32)friction;
-                        registers[17] = (uint32)normal_x_velocity_sign;
-                        registers[18] = normal_y_velocity_sign;
-                        registers[19] = (uint32)(normal_x >> 31);
-                        registers[20] = wheel;
-                        registers[21] = i;
-                        registers[22] = object;
-                        registers[23] = (uint32)drag_context;
-                        registers[28] = 0x80065304u;
-                        registers[29] = frame;
-                        registers[30] = (uint32)cosine;
-                        registers[31] = 0x80030370u;
-                        xport_guest_call_known_registers(callback, registers, 0xF0FF00FDu);
+                        (void)v8_native_terrain_call3(callback, wheel, 9u, frame + 112u);
                     }
                 }
             }
@@ -697,8 +643,7 @@ uint32 sub_8002F9BC(uint32 object)
             w_u32(frame + 152u, (uint32)((sint32)r_u32(bounds + ((i & 4u) != 0u ? 8u : 20u))));
             (void)r_u32(frame + 152u);
             sub_80043408(matrix, frame + 144u, frame + 144u);
-            ground = sub_8001D748(object, (const sint32 *)psx_addr(frame + 144u, 12u),
-                NULL, (uint32 *)psx_addr(frame + 184u, 4u));
+            ground = sub_8001D748(object, (const sint32 *)psx_addr(frame + 144u, 12u), NULL, (uint32 *)psx_addr(frame + 184u, 4u));
             height = r_s32(frame + 148u);
             delta = v8_physics_sub(height, ground);
             if (delta > 0)
@@ -724,7 +669,6 @@ uint32 sub_8002F9BC(uint32 object)
                 position_y = (sint32)(first - second) >> 3;
                 first = r_u32(frame + 152u);
                 second = r_u32(object + 80u);
-                position_z_word = (sint32)second;
                 position_z = (sint32)(first - second) >> 3;
                 xport_gte_write_control(0u, (uint32)position_x);
                 xport_gte_write_control(2u, (uint32)position_y);
@@ -760,22 +704,7 @@ uint32 sub_8002F9BC(uint32 object)
                     if (value != 0 && value != 7)
                     {
                         callback = r_u32(0x80065A34u);
-                        registers[2] = callback;
-                        registers[4] = object;
-                        registers[5] = 9u;
-                        registers[6] = frame + 144u;
-                        registers[3] = (uint32)value;
-                        registers[7] = (uint32)position_z_word;
-                        registers[16] = frame + 144u;
-                        registers[17] = bounds;
-                        registers[18] = frame + 32u;
-                        registers[19] = frame + 96u;
-                        registers[21] = i;
-                        registers[22] = object;
-                        registers[28] = 0x80065304u;
-                        registers[29] = frame;
-                        registers[31] = 0x800306A4u;
-                        xport_guest_call_known_registers(callback, registers, 0xB06F00FDu);
+                        (void)v8_native_terrain_call3(callback, object, 9u, frame + 144u);
                     }
                 }
                 if ((sint32)r_u32(object + 132u) >= 19457)
