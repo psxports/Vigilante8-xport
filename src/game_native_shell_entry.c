@@ -95,9 +95,17 @@ uint32 sub_8010C784(uint32 module_base)
         /* Preserve the PAD clear mode previously set by card startup */
         (void)ChangeClearPAD(0u);
         (void)sub_80011F0C();
+        /* default to stereo before applying a saved audio preference */
+        (void)sub_80044080(1u, r_u16(0x80065C04u), r_u16(0x80065BE8u));
         if (v8_load_profile() < 0)
             V8_DEBUG_FPRINTF(stderr, "V8: saved profile could not be loaded\n");
+#ifdef AP_WEB
+#if 0
         v8_shell_video(module_base, module_base + 0x1000u, 0x08400000u);
+#endif
+#else
+        v8_shell_video(module_base, module_base + 0x1000u, 0x08400000u);
+#endif
         first = r_u32(0x80065930u);
         second = r_u32(0x80065934u);
         if (((first | second) & 0x08000000u) != 0u)
@@ -225,6 +233,8 @@ uint32 sub_8010C784(uint32 module_base)
     result = sub_801012F8(module_base);
     w_u32(module_base + 0x133B4u, result);
     (void)sub_80011BE4(0x80065968u);
+    /* returning to menu stays inside this session and retains playback */
+    (void)sub_80043CE0(0u);
 menu:
     (void)sub_80011C58(0x80065968u);
     selection = sub_8010266C_SHELL(module_base);

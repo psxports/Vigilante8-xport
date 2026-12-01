@@ -184,4 +184,5 @@ APP_SOURCES := \
 	../../batch_148.c \
 	../../game_native_media_ready.c
 WEB_PACKAGER_FLAGS := --extra-file ../../../bin/BOOT/SLUS_005.10 BOOT/SLUS_005.10 --extra-file ../../../bin/BOOT/PS-30E.BIN BOOT/PS-30E.BIN
+WEB_EXCLUDE_FILES := DATA/REDBOOK/*.RAW
 include ../../../../xport/src/platform/web/Makefile

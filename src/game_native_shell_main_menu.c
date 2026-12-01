@@ -151,7 +151,8 @@ uint32 sub_8010266C_SHELL(uint32 base)
     header = resources + r_u32(resources + 8);
     line0 = sub_8001A1E8(0, center, 640, r_u8(header + 6));
     line1 = v8_native_1A24C(&rectangle);
-    (void)sub_80043CE0(0);
+    /* the shell session starts this track once before its menu loop */
+    /* (void)sub_80043CE0(0); */
     resources = r_u32(base + 0x13388);
     font = sub_80019034(resources + r_u32(resources + 4), 1);
     object = sub_8001AC44(r_u32(base + 0x13390), 0, 128, 0);

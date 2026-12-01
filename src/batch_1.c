@@ -775,7 +775,8 @@ void sub_8010C1C4(uint32 base)
     }
     for (;;)
     {
-        (void)sub_80043CE0(0);
+        /* keep the menu track across options transitions */
+        /* (void)sub_80043CE0(0); */
         sub_800165CC(0);
         (void)SetDispMask(0);
         sub_80019E7C(1);
@@ -852,6 +853,8 @@ void sub_8010C1C4(uint32 base)
                         break;
                     case 0xC564:
                         result = (sint32)sub_8010BFA4(base, base + 0xFE0);
+                        /* credits owns its soundtrack until the player closes */
+                        (void)sub_80043CE0(0);
                         break;
                     case 0xC574:
                         break;

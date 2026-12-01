@@ -21,114 +21,64 @@ static void shell_intro_223C(uint32 base)
     sub_8001A0AC(base + 0x43C, 0);
 }
 
-static uint32 shell_intro_rgb15(const uint8 *rgb)
+static sint32 shell_intro_compose(void *context, const uint8 *rgb, uint32 width, uint32 height, uint32 number)
 {
-    uint32 channel, component, value = 0;
-    for (channel = 0; channel < 3; ++channel)
+    uint32 *pixels = context;
+    uint32 i, pixel, channel, component, value;
+    PSX_RECT rectangle = {96, 112, 448, 160};
+    if (width != 448 || height != 160)
+        return 0;
+    for (i = 0; i < 448 * 160; i += 2)
     {
-        component = (rgb[channel] + 4) >> 3;
-        if (component > 31)
-            component = 31;
-        value |= component << (channel * 5);
+        value = 0;
+        for (pixel = 0; pixel < 2; ++pixel)
+            for (channel = 0; channel < 3; ++channel)
+            {
+                component = (rgb[(i + pixel) * 3 + channel] + 4) >> 3;
+                if (component > 31)
+                    component = 31;
+                value |= component << (pixel * 16 + channel * 5);
+            }
+        pixels[i / 2] = value;
     }
-    return value;
+    if (LoadImagePSX(&rectangle, pixels) < 0)
+        return 0;
+    (void)sub_800120D4();
+    SetDispMask(1);
+    return 1;
 }
 
 static void shell_intro_movie(const char *path)
 {
-    enum
-    {
-        RGB_BYTES = 320 * 240 * 3,
-        PIXELS = 448 * 160
-    };
-
     char source[260];
-    uint8 *storage, *rgb[2];
-    uint32 *pixels, incoming = 1, pending = 0, held_number, first, second, i;
-    XportFmvFrame frame;
-    PSX_RECT rectangle = {96, 112, 448, 160};
+    uint32 *pixels;
+    XportFmvPresentation presentation = {0};
+    XportFmvPlayback playback = {0};
     sint32 result;
     if (!v8_movie_data_path(path, source, sizeof(source)))
     {
         V8_DEBUG_FPRINTF(stderr, "V8: invalid logo movie path\n");
         return;
     }
-    storage = malloc(2 * RGB_BYTES + PIXELS * 2);
-    if (storage == NULL)
+    pixels = malloc(448 * 160 * 2);
+    if (pixels == NULL)
     {
         V8_DEBUG_FPRINTF(stderr, "V8: logo movie allocation failed\n");
         return;
     }
-    rgb[0] = storage;
-    rgb[1] = storage + RGB_BYTES;
-    pixels = (uint32 *)(storage + 2 * RGB_BYTES);
-    result = xport_fmv_open(source);
-    if (result <= 0)
-    {
-        V8_DEBUG_FPRINTF(stderr, "V8: logo movie open failed: %d\n", result);
-        free(storage);
-        return;
-    }
-    do
-    {
-        result = xport_fmv_next(rgb[pending], RGB_BYTES, &frame);
-        if (result == 0)
-        {
-            psx_native_poll_events();
-            (void)VSync(0);
-        }
-    } while (result == 0);
-    if (result == 1 && frame.width == 448 && frame.height == 160)
-    {
-        held_number = frame.number;
-        (void)SetDispMask(1);
-        for (;;)
-        {
-            (void)sub_800120D4();
-            first = r_u32(0x80065930);
-            second = r_u32(0x80065934);
-            if (((first | second) & 0x840) != 0)
-                break;
-            do
-            {
-                result = xport_fmv_next(rgb[incoming], RGB_BYTES, &frame);
-                if (result == 0)
-                {
-                    psx_native_poll_events();
-                    (void)VSync(0);
-                }
-            } while (result == 0);
-            if (result != 1)
-            {
-                if (result < 0)
-                    V8_DEBUG_FPRINTF(stderr, "V8: logo movie frame failed: %d\n", result);
-                break;
-            }
-            if (frame.number < held_number)
-                break;
-            if (frame.width != 448 || frame.height != 160)
-            {
-                V8_DEBUG_FPRINTF(stderr, "V8: unsupported logo movie geometry: %u x %u\n", frame.width, frame.height);
-                break;
-            }
-            for (i = 0; i < PIXELS; i += 2)
-            {
-                first = shell_intro_rgb15(rgb[pending] + i * 3);
-                second = shell_intro_rgb15(rgb[pending] + (i + 1) * 3);
-                pixels[i / 2] = first | (second << 16);
-            }
-            (void)LoadImagePSX(&rectangle, pixels);
-            held_number = frame.number;
-            pending = incoming;
-            incoming = 1 - incoming;
-        }
-    }
+    presentation.controllers = 3;
+    presentation.skip_buttons = PADRdown | PADstart;
+    presentation.context = pixels;
+    presentation.compose = shell_intro_compose;
+    playback.presentation = &presentation;
+    playback.preserve_vsync = 1;
+    playback.preserve_volume = 1;
+    result = xport_fmv_play_configured(source, 90, 0, &playback);
+    if (result < 0)
+        V8_DEBUG_FPRINTF(stderr, "V8: logo movie playback failed: %d\n", result);
     else
-    {
-        V8_DEBUG_FPRINTF(stderr, "V8: logo movie has no valid initial frame: %d\n", result);
-    }
-    xport_fmv_close();
-    free(storage);
+        SetDispMask(1);
+    free(pixels);
 }
 
 void sub_8010238C(uint32 base)
