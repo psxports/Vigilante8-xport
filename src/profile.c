@@ -1,9 +1,9 @@
 #include <string.h>
 
-#include "audio_settings.h"
-#include "campaign.h"
-#include "game_options.h"
-#include "input_bindings.h"
+#include "audio.h"
+#include "dll/shell.h"
+#include "game.h"
+#include "input.h"
 #include "profile.h"
 
 enum
@@ -15,12 +15,14 @@ enum
 
 static uint32 profile_crc(const uint8 *payload)
 {
-    uint32 crc = 0xFFFFFFFFu, idx, bit;
-    for (idx = 0u; idx < PROFILE_PAYLOAD_SIZE; ++idx)
+    uint32 crc = 0xFFFFFFFF, idx, bit;
+    for (idx = 0; idx < PROFILE_PAYLOAD_SIZE; ++idx)
     {
         crc ^= payload[idx];
-        for (bit = 0u; bit < 8u; ++bit)
-            crc = (crc >> 1) ^ ((-(crc & 1u)) & 0xEDB88320u);
+        for (bit = 0; bit < 8; ++bit)
+        {
+            crc = crc >> 1 ^ (0 - (crc & 1)) & 0xEDB88320;
+        }
     }
     return ~crc;
 }
@@ -48,7 +50,7 @@ static void profile_unpack(const uint8 *payload)
     memcpy(&effects_volume, payload + 0x86, sizeof(effects_volume));
     memcpy(input_bindings.axes, payload + 0x60, sizeof(input_bindings.axes));
     memcpy(campaign_progress.stage_bits, payload + 0x78, sizeof(campaign_progress.stage_bits));
-    (void)audio_set_settings(stereo, music_volume, effects_volume);
+    audio_set_settings(stereo, music_volume, effects_volume);
     game_options.difficulty = payload[0x89];
     game_options.scr_x = payload[0x8A];
     game_options.scr_y = payload[0x8B];
@@ -67,9 +69,9 @@ sint32 profile_save(void)
     file[1] = '8';
     file[2] = 'S';
     file[3] = 'V';
-    (version = (1u), (void)memcpy(file + 4u, &version, sizeof(version)));
-    (payload_size = (PROFILE_PAYLOAD_SIZE), (void)memcpy(file + 8u, &payload_size, sizeof(payload_size)));
-    (crc = (profile_crc(payload)), (void)memcpy(file + 12u, &crc, sizeof(crc)));
+    (version = 1, memcpy(file + 4, &version, sizeof(version)));
+    (payload_size = PROFILE_PAYLOAD_SIZE, memcpy(file + 8, &payload_size, sizeof(payload_size)));
+    (crc = profile_crc(payload), memcpy(file + 12, &crc, sizeof(crc)));
     return xport_save(file, PROFILE_FILE_SIZE);
 }
 
@@ -84,7 +86,7 @@ sint32 profile_load(void)
     sint32 bytes = xport_load(file, PROFILE_FILE_SIZE);
     if (bytes <= 0)
         return bytes;
-    if (bytes != PROFILE_FILE_SIZE || file[0] != 'V' || file[1] != '8' || file[2] != 'S' || file[3] != 'V' || (memcpy(&version, file + 4u, sizeof(version)), version) != 1u || (memcpy(&payload_size, file + 8u, sizeof(payload_size)), payload_size) != PROFILE_PAYLOAD_SIZE || (memcpy(&crc, file + 12u, sizeof(crc)), crc) != profile_crc(payload) || payload[0x88u] > 1u || payload[0x89u] >= 3u)
+    if (bytes != PROFILE_FILE_SIZE || file[0] != 'V' || file[1] != '8' || file[2] != 'S' || file[3] != 'V' || (memcpy(&version, file + 4, sizeof(version)), version) != 1 || (memcpy(&payload_size, file + 8, sizeof(payload_size)), payload_size) != PROFILE_PAYLOAD_SIZE || (memcpy(&crc, file + 12, sizeof(crc)), crc) != profile_crc(payload) || payload[0x88] > 1 || payload[0x89] >= 3)
         return -1;
     profile_unpack(payload);
     return bytes;

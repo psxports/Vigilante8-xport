@@ -3,79 +3,126 @@
 
 #include "psx.h"
 #include "asset_stream.h"
-#include "effect_debris.h"
+#include "effect.h"
 #include "projectile.h"
 #include "weapon.h"
 #include "pickup.h"
-#include "effect_factory.h"
-#include "random.h"
-#include "audio_settings.h"
-#include "audio_device.h"
-#include "shell.h"
-#include "shell_resources.h"
-#include "game_options.h"
-#include "input_buttons.h"
-#include "input_rumble.h"
-#include "input_queue.h"
-#include "integer_math.h"
-#include "input_bindings.h"
-#include "input_cache.h"
-#include "drive_controls.h"
-#include "vehicle_physics.h"
+#include "fixed_math.h"
+#include "audio.h"
+#include "dll/shell.h"
+#include "input.h"
 #include "vehicle.h"
-#include "vehicle_tuning.h"
-#include "collision_height.h"
-#include "collision_contact.h"
-#include "object_lifecycle.h"
-#include "object_render.h"
-#include "object_animation.h"
-#include "object_registry.h"
-#include "object_tree.h"
-#include "object_callback.h"
-#include "effect_particle.h"
-#include "level_objects.h"
-#include "level_area.h"
-#include "ski_snow.h"
-#include "campaign.h"
+#include "collision.h"
+#include "object.h"
+#include "level.h"
+#include "dll/load.h"
+#include "dll/skiresrt.h"
+#include "dll/shell.h"
 #include "profile.h"
-#include "video_state.h"
-#include "game_clock.h"
-#include "match_state.h"
-#include "match_results.h"
-#include "game_flow.h"
-#include "matrix_math.h"
-#include "vector_math.h"
-#include "camera_view.h"
-#include "visibility.h"
-#include "follow_camera.h"
+#include "video.h"
+#include "results.h"
+#include "camera.h"
 #include "vram.h"
 #include "texture.h"
-#include "screen_capture.h"
-#include "model_format.h"
 #include "model.h"
-#include "model_clip.h"
 #include "resource.h"
-#include "game_text.h"
-#include "pause_menu.h"
+#include "text.h"
+#include "pause.h"
 #include "hud.h"
-#include "scene_background.h"
-#include "flare.h"
-#include "lighting.h"
-#include "input_replay.h"
-#include "frame_callbacks.h"
+#include "scene.h"
 #include "transition.h"
 #include "navigation.h"
-#include "road_graph.h"
-#include "road_surface.h"
+#include "road.h"
+#include "road.h"
 #include "terrain.h"
 #include "font.h"
-#include "bitmap.h"
-#include "game_error.h"
-#include "scene.h"
-#include "level.h"
-#include "collision.h"
+#include "xport.h"
+
+typedef struct GAME_CLOCK
+{
+    uint32 sim_tick;
+    uint16 anim_tick;
+    uint32 vblank_tick;
+    uint32 use_vblank_ticks;
+    uint32 frame_count;
+} GAME_CLOCK;
+
+extern GAME_CLOCK game_clock;
 
 uint32 game_prepare_media(void);
 void game_bind_events(void);
+
+typedef struct LEVEL_PARAMETERS
+{
+    uint16 model_scale;
+    uint16 weapon_limit;
+    uint16 supply_limit;
+    uint16 health_limit;
+    uint16 reserved[4];
+} LEVEL_PARAMETERS;
+
+typedef struct PICKUP_POPULATION
+{
+    uint32 weapons;
+    uint32 supplies;
+    uint32 health_spawned;
+} PICKUP_POPULATION;
+
+typedef struct LEVEL_BOUNDS
+{
+    uint32 x_min;
+    uint32 x_max;
+    uint32 z_min;
+    uint32 z_max;
+} LEVEL_BOUNDS;
+
+typedef struct GAME_FLOW
+{
+    uint8 phase;
+    uint32 shell_active;
+    uint32 special_effect_count;
+    LEVEL_PARAMETERS level_parameters;
+    LEVEL_BOUNDS level_bounds;
+    PICKUP_POPULATION pickups;
+    uint8 opponent_spawns[6];
+    uint32 npc_ticks;
+} GAME_FLOW;
+
+extern GAME_FLOW game_flow;
+
+typedef struct MATCH_STATE
+{
+    uint8 mode;
+    uint8 arena;
+    uint8 cars[8];
+    uint8 opponent_flags[6];
+    uint32 cheats;
+    uint8 campaign_stage;
+    uint32 gravity;
+} MATCH_STATE;
+
+typedef struct MATCH_SETTINGS
+{
+    uint8 mode;
+    uint8 arena;
+    uint8 cars[6];
+    uint8 opponent_flags[4];
+} MATCH_SETTINGS;
+
+extern MATCH_STATE match_state;
+extern MATCH_SETTINGS match_saved_settings;
+
+void match_capture_settings(MATCH_SETTINGS *dst);
+void match_restore_settings(const MATCH_SETTINGS *src);
+
+typedef struct GAME_OPTIONS
+{
+    uint8 difficulty;
+    sint8 scr_x;
+    sint8 scr_y;
+} GAME_OPTIONS;
+
+extern GAME_OPTIONS game_options;
+void options_apply_video(void);
 
 #endif

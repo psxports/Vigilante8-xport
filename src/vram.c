@@ -1,7 +1,6 @@
 #include <stdlib.h>
 
 #include "game.h"
-#include "game_diagnostics.h"
 #include "vram.h"
 
 static VRAM_NODE *vram_root;
@@ -9,10 +8,9 @@ static VRAM_NODE *vram_root;
 static VRAM_NODE *vram_create_node(VRAM_NODE *parent, uint32 kind, uint32 x, uint32 y, uint32 width, uint32 height)
 {
     VRAM_NODE *node = (VRAM_NODE *)calloc(1, sizeof(*node));
-    FUNCTION_MARKER(0x80017E3Cu, "SLUS_005.10");
+    FUNCTION_MARKER(0x80017E3C, "SLUS_005.10");
     XASSERT(node != NULL);
-    if (node == NULL)
-        abort();
+
     node->parent = parent;
     node->kind = kind;
     node->area.x = (sint16)x;
@@ -24,8 +22,8 @@ static VRAM_NODE *vram_create_node(VRAM_NODE *parent, uint32 kind, uint32 x, uin
 
 static void vram_destroy_node(VRAM_NODE *node)
 {
-    FUNCTION_MARKER(0x80017DB4u, "SLUS_005.10");
-    if ((node->kind - 2u) < 2u)
+    FUNCTION_MARKER(0x80017DB4, "SLUS_005.10");
+    if (node->kind - 2 < 2)
     {
         vram_destroy_node(node->child0);
         vram_destroy_node(node->child1);
@@ -35,7 +33,7 @@ static void vram_destroy_node(VRAM_NODE *node)
 
 void vram_destroy(void)
 {
-    FUNCTION_MARKER(0x80017E0Cu, "SLUS_005.10");
+    FUNCTION_MARKER(0x80017E0C, "SLUS_005.10");
     if (vram_root != NULL)
     {
         vram_destroy_node(vram_root);
@@ -46,34 +44,27 @@ void vram_destroy(void)
 void vram_clear(void)
 {
     DRAWENV environment;
-    FUNCTION_MARKER(0x80017D5Cu, "SLUS_005.10");
+    FUNCTION_MARKER(0x80017D5C, "SLUS_005.10");
     SetDefDrawEnv(&environment, 0, 0, 1024, 512);
-    environment.isbg = 1u;
-    environment.dfe = 1u;
+    environment.isbg = 1;
+    environment.dfe = 1;
     PutDrawEnv(&environment);
 }
 
 static VRAM_NODE *vram_split_x(VRAM_NODE *node, uint32 split)
 {
     uint32 x;
-    uint32 y;
     uint32 width;
-    uint32 height;
     VRAM_NODE *child0;
     VRAM_NODE *child1;
-    FUNCTION_MARKER(0x80017EC4u, "SLUS_005.10");
-    x = (node->area.x);
-    y = (node->area.y);
-    height = (node->area.h);
-    child0 = vram_create_node(node, 0u, x, y, split, height);
-    x = (node->area.x);
-    width = (node->area.w);
-    y = (node->area.y);
+    FUNCTION_MARKER(0x80017EC4, "SLUS_005.10");
+    child0 = vram_create_node(node, 0, node->area.x, node->area.y, split, node->area.h);
+    x = node->area.x;
+    width = node->area.w;
     width -= split;
-    height = (node->area.h);
     x += split;
-    child1 = vram_create_node(node, 0u, x, y, width, height);
-    node->kind = 2u;
+    child1 = vram_create_node(node, 0, x, node->area.y, width, node->area.h);
+    node->kind = 2;
     node->child0 = child0;
     node->child1 = child1;
     return child1;
@@ -81,25 +72,18 @@ static VRAM_NODE *vram_split_x(VRAM_NODE *node, uint32 split)
 
 static VRAM_NODE *vram_split_y(VRAM_NODE *node, uint32 split)
 {
-    uint32 x;
     uint32 y;
-    uint32 width;
     uint32 height;
     VRAM_NODE *child0;
     VRAM_NODE *child1;
-    FUNCTION_MARKER(0x80017F4Cu, "SLUS_005.10");
-    x = (node->area.x);
-    y = (node->area.y);
-    width = (node->area.w);
-    child0 = vram_create_node(node, 0u, x, y, width, split);
-    x = (node->area.x);
-    width = (node->area.w);
-    y = (node->area.y);
-    height = (node->area.h);
+    FUNCTION_MARKER(0x80017F4C, "SLUS_005.10");
+    child0 = vram_create_node(node, 0, node->area.x, node->area.y, node->area.w, split);
+    y = node->area.y;
+    height = node->area.h;
     y += split;
     height -= split;
-    child1 = vram_create_node(node, 0u, x, y, width, height);
-    node->kind = 3u;
+    child1 = vram_create_node(node, 0, node->area.x, y, node->area.w, height);
+    node->kind = 3;
     node->child0 = child0;
     node->child1 = child1;
     return child1;
@@ -108,9 +92,6 @@ static VRAM_NODE *vram_split_y(VRAM_NODE *node, uint32 split)
 VRAM_NODE *vram_allocate(uint32 width, uint32 height, uint32 width_alignment, uint32 height_alignment, uint32 max_width, uint32 max_height)
 {
     VRAM_NODE *node, *parent, *sibling;
-    uint32 kind;
-    sint32 region_width;
-    sint32 region_height;
     uint32 x;
     uint32 y;
     uint32 x_mask;
@@ -119,109 +100,96 @@ VRAM_NODE *vram_allocate(uint32 width, uint32 height, uint32 width_alignment, ui
     sint32 y_slack;
     uint32 val;
     uint32 negative;
-    FUNCTION_MARKER(0x80018124u, "SLUS_005.10");
+    FUNCTION_MARKER(0x80018124, "SLUS_005.10");
     node = vram_root;
-    x_mask = width_alignment - 1u;
-    y_mask = height_alignment - 1u;
+    x_mask = width_alignment - 1;
+    y_mask = height_alignment - 1;
     x_slack = max_width - width;
     y_slack = max_height - height;
-    if (node == 0u)
+    if (node == 0)
         goto out_of_vram;
-iteration:
-    kind = node->kind;
-    if (kind == 1u)
+iteration:;
+    if (node->kind == 1)
         goto backtrack;
-    if (kind == 0u)
+    if (node->kind == 0)
     {
-        region_width = (node->area.w);
-        if (region_width < (sint32)width)
+        if (node->area.w < (sint32)width)
             goto backtrack;
-        region_height = (node->area.h);
-        if (region_height < (sint32)height)
+        if (node->area.h < (sint32)height)
             goto backtrack;
-        x = (node->area.x);
-        val = (x_slack < (sint32)(x & x_mask));
-        negative = -x;
-        if (val != 0u)
+        x = node->area.x;
+        val = x_slack < (sint32)(x & x_mask);
+        negative = 0 - x;
+        if (val != 0)
         {
-            if (region_width < (sint32)(width + (negative & x_mask)))
+            if (node->area.w < (sint32)(width + (negative & x_mask)))
                 goto backtrack;
         }
-        y = (node->area.y);
-        negative = -y;
+        y = node->area.y;
+        negative = 0 - y;
         if (y_slack < (sint32)(y & y_mask))
         {
-            if (region_height < (sint32)(height + (negative & y_mask)))
+            if (node->area.h < (sint32)(height + (negative & y_mask)))
                 goto backtrack;
         }
-        if (val != 0u)
+        if (val != 0)
         {
-            (void)vram_split_x(node, (-x) & x_mask);
+            vram_split_x(node, (0 - x) & x_mask);
             node = node->child1;
         }
-        region_width = (node->area.w);
-        if ((sint32)width < region_width)
+        if ((sint32)width < node->area.w)
         {
-            (void)vram_split_x(node, width);
+            vram_split_x(node, width);
             node = node->child0;
         }
-        y = (node->area.y);
+        y = node->area.y;
         if (y_slack < (sint32)(y & y_mask))
         {
-            (void)vram_split_y(node, (-y) & y_mask);
+            vram_split_y(node, (0 - y) & y_mask);
             node = node->child1;
         }
-        region_height = (node->area.h);
-        if ((sint32)height < region_height)
+        if ((sint32)height < node->area.h)
         {
-            (void)vram_split_y(node, height);
+            vram_split_y(node, height);
             node = node->child0;
         }
-        node->kind = 1u;
+        node->kind = 1;
         return node;
     }
-    if (kind == 2u)
+    if (node->kind == 2)
     {
         sibling = node->child0;
-        val = sibling->kind;
-        if (val != 1u)
+        if (sibling->kind != 1)
         {
-            region_width = (sibling->area.w);
-            if (region_width >= (sint32)width)
+            if (sibling->area.w >= (sint32)width)
                 goto descend;
         }
         sibling = node->child1;
-        val = sibling->kind;
-        if (val == 1u)
+        if (sibling->kind == 1)
             goto backtrack;
-        region_width = (sibling->area.w);
-        if (region_width < (sint32)width)
+        if (sibling->area.w < (sint32)width)
             goto backtrack;
         goto descend;
     }
-    if (kind == 3u)
+    if (node->kind == 3)
     {
         sibling = node->child0;
-        val = sibling->kind;
-        if (val != 1u)
+        if (sibling->kind != 1)
         {
-            region_height = (sibling->area.h);
-            if (region_height >= (sint32)height)
+            if (sibling->area.h >= (sint32)height)
                 goto descend;
         }
         sibling = node->child1;
-        val = sibling->kind;
-        if (val == 1u)
+        if (sibling->kind == 1)
             goto backtrack;
-        region_height = (sibling->area.h);
-        if (region_height < (sint32)height)
+        if (sibling->area.h < (sint32)height)
             goto backtrack;
         goto descend;
     }
     goto iteration;
 descend:
     node = sibling;
-    if (node != 0u)
+    if (node != 0)
         goto iteration;
     goto out_of_vram;
 backtrack:
@@ -236,38 +204,35 @@ backtrack:
         parent = node->parent;
     }
     node = node->parent;
-    if (node == 0u)
+    if (node == 0)
         goto out_of_vram;
     node = node->child1;
-    if (node != 0u)
+    if (node != 0)
         goto iteration;
 out_of_vram:
-    GAME_DEBUG_FPRINTF(stderr, "VRAM allocation failed: %u x %u\n", width, height);
-    abort();
+
+    XASSERT(0);
+    return NULL;
 }
 
 static VRAM_NODE *vram_find(uint32 x, uint32 y)
 {
     VRAM_NODE *node, *parent, *sibling;
-    uint32 kind, val;
-    FUNCTION_MARKER(0x80018470u, "SLUS_005.10");
+    FUNCTION_MARKER(0x80018470, "SLUS_005.10");
     node = vram_root;
-    while (node != 0u)
+    while (node != 0)
     {
-        kind = node->kind;
-        if (kind == 1u)
+        if (node->kind == 1)
         {
-            val = (node->area.x);
-            if (val == x)
+            if (node->area.x == x)
             {
-                val = (node->area.y);
-                if (val == y)
+                if (node->area.y == y)
                     return node;
             }
         }
-        else if (kind != 0u)
+        else if (node->kind != 0)
         {
-            if (kind >= 4u)
+            if (node->kind >= 4)
                 continue;
             node = node->child0;
             continue;
@@ -283,7 +248,7 @@ static VRAM_NODE *vram_find(uint32 x, uint32 y)
             parent = node->parent;
         }
         node = node->parent;
-        if (node == 0u)
+        if (node == 0)
             break;
         node = node->child1;
         continue;
@@ -293,39 +258,39 @@ static VRAM_NODE *vram_find(uint32 x, uint32 y)
 
 void vram_initialize_playfield(uint32 clear)
 {
-    FUNCTION_MARKER(0x80017FD4u, "SLUS_005.10");
-    if (clear != 0u)
+    FUNCTION_MARKER(0x80017FD4, "SLUS_005.10");
+    if (clear != 0)
         vram_clear();
     vram_destroy();
-    vram_root = vram_create_node(NULL, 0u, 0u, 0u, 1024u, 512u);
-    vram_split_x(vram_root, 320u);
-    vram_split_y(vram_root->child0, 480u);
-    vram_root->child0->child0->kind = 1u;
-    vram_split_y(vram_root->child1, 256u);
+    vram_root = vram_create_node(NULL, 0, 0, 0, 1024, 512);
+    vram_split_x(vram_root, 320);
+    vram_split_y(vram_root->child0, 480);
+    vram_root->child0->child0->kind = 1;
+    vram_split_y(vram_root->child1, 256);
 }
 
 void vram_initialize_menu(uint32 optional_split)
 {
-    FUNCTION_MARKER(0x80018080u, "SLUS_005.10");
+    FUNCTION_MARKER(0x80018080, "SLUS_005.10");
     vram_destroy();
-    vram_root = vram_create_node(NULL, 0u, 0u, 0u, 1024u, 512u);
-    vram_split_x(vram_root, 640u);
-    vram_split_y(vram_root->child0, 480u);
-    vram_root->child0->child0->kind = 1u;
-    if (optional_split != 0u)
-        vram_split_y(vram_root->child1, 256u);
+    vram_root = vram_create_node(NULL, 0, 0, 0, 1024, 512);
+    vram_split_x(vram_root, 640);
+    vram_split_y(vram_root->child0, 480);
+    vram_root->child0->child0->kind = 1;
+    if (optional_split != 0)
+        vram_split_y(vram_root->child1, 256);
 }
 
 uint32 vram_release(VRAM_NODE *node, uint32 result)
 {
     VRAM_NODE *parent, *sibling;
-    FUNCTION_MARKER(0x800183ECu, "SLUS_005.10");
+    FUNCTION_MARKER(0x800183EC, "SLUS_005.10");
     parent = node->parent;
     while (parent != NULL)
     {
         sibling = node == parent->child0 ? parent->child1 : parent->child0;
         result = sibling->kind;
-        if (result != 0u)
+        if (result != 0)
             break;
         free(node);
         free(sibling);
@@ -334,32 +299,32 @@ uint32 vram_release(VRAM_NODE *node, uint32 result)
         node->child1 = NULL;
         parent = node->parent;
     }
-    node->kind = 0u;
+    node->kind = 0;
     return result;
 }
 
 uint32 vram_release_at(uint32 x, uint32 y)
 {
     VRAM_NODE *node;
-    FUNCTION_MARKER(0x80018530u, "SLUS_005.10");
+    FUNCTION_MARKER(0x80018530, "SLUS_005.10");
     node = vram_find(x, y);
     if (node == NULL)
-        return 0u;
-    vram_release(node, 0u);
-    return 1u;
+        return 0;
+    vram_release(node, 0);
+    return 1;
 }
 
 uint32 vram_release_clut(uint32 clut)
 {
-    FUNCTION_MARKER(0x8001859Cu, "SLUS_005.10");
-    return vram_release_at((clut & 63u) << 4, (clut & 65535u) >> 6);
+    FUNCTION_MARKER(0x8001859C, "SLUS_005.10");
+    return vram_release_at((clut & 63) << 4, (clut & 65535) >> 6);
 }
 
 VRAM_NODE *vram_save_rect(const PSX_RECT *rect)
 {
     VRAM_NODE *node;
-    FUNCTION_MARKER(0x8001A24Cu, "SLUS_005.10");
-    node = vram_allocate(((sint32)rect->w), ((sint32)rect->h), 1u, 1u, 1u, 1u);
+    FUNCTION_MARKER(0x8001A24C, "SLUS_005.10");
+    node = vram_allocate(rect->w, rect->h, 1, 1, 1, 1);
     MoveImage((PSX_RECT *)rect, node->area.x, node->area.y);
     return node;
 }
@@ -368,18 +333,18 @@ VRAM_NODE *vram_save_region(uint32 x, uint32 y, uint32 width, uint32 height)
 {
     PSX_RECT rect;
     VRAM_NODE *node;
-    FUNCTION_MARKER(0x8001A1E8u, "SLUS_005.10");
+    FUNCTION_MARKER(0x8001A1E8, "SLUS_005.10");
     rect.x = (sint16)x;
     rect.y = (sint16)y;
     rect.w = (sint16)width;
     rect.h = (sint16)height;
-    node = vram_allocate(width, height, 1u, 1u, 1u, 1u);
+    node = vram_allocate(width, height, 1, 1, 1, 1);
     MoveImage(&rect, node->area.x, node->area.y);
     return node;
 }
 
 uint32 vram_blit(VRAM_NODE *node, uint32 x, uint32 y)
 {
-    FUNCTION_MARKER(0x8001A2ACu, "SLUS_005.10");
+    FUNCTION_MARKER(0x8001A2AC, "SLUS_005.10");
     return MoveImage(&node->area, x, y);
 }

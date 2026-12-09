@@ -1,11 +1,114 @@
 #ifndef VEHICLE_H
 #define VEHICLE_H
 
-#include "vehicle_physics.h"
-#include "vehicle_tuning.h"
+#include "xport.h"
+#include "collision.h"
+#include "object.h"
+#include "fixed_math.h"
 #include "navigation.h"
-#include "campaign.h"
-#include "object_callback.h"
+#include "dll/shell.h"
+
+typedef struct VEHICLE VEHICLE;
+
+typedef struct RIGID_OBJECT
+{
+    OBJECT object;
+    VECTOR3 vel;
+    VECTOR3 angular_vel;
+    SVECTOR3 inverse_inertia;
+    uint16 mass;
+} RIGID_OBJECT;
+
+typedef struct VEHICLE_WHEEL
+{
+    OBJECT object;
+    sint32 compression_limit;
+    sint32 rest_y;
+    sint32 initial_y;
+    sint16 spring;
+    sint16 damper;
+    sint32 radius;
+    sint32 spin_scale;
+    sint32 spin_vel;
+} VEHICLE_WHEEL;
+
+typedef uint8 VEHICLE_WHEEL_ROTATION_COPY_CHECK[offsetof(SVECTOR3, x) == 0 && offsetof(SVECTOR3, y) == sizeof(sint16) && offsetof(SVECTOR3, z) == sizeof(uint32) ? 1 : -1];
+
+extern const OBJECT_TYPE vehicle_wheel_type;
+
+uint32 rigid_advance(RIGID_OBJECT *object);
+uint32 saucer_step_physics(VEHICLE *object);
+
+uint32 object_step_corner_physics(RIGID_OBJECT *object, const COLLISION_BOUNDS *bounds);
+
+uint32 vehicle_update_physics(VEHICLE *object);
+
+enum VEHICLE_AXLE
+{
+    VEHICLE_AXLE_FRONT,
+    VEHICLE_AXLE_REAR,
+    VEHICLE_AXLE_COUNT
+};
+
+enum VEHICLE_VARIANT
+{
+    VEHICLE_VARIANT_0,
+    VEHICLE_VARIANT_1,
+    VEHICLE_VARIANT_2,
+    VEHICLE_VARIANT_3,
+    VEHICLE_VARIANT_4,
+    VEHICLE_VARIANT_5,
+    VEHICLE_VARIANT_6,
+    VEHICLE_VARIANT_7,
+    VEHICLE_VARIANT_8,
+    VEHICLE_VARIANT_9,
+    VEHICLE_VARIANT_10,
+    VEHICLE_VARIANT_11,
+    VEHICLE_VARIANT_SAUCER,
+    VEHICLE_VARIANT_COUNT
+};
+
+enum VEHICLE_DISP_STAT
+{
+    VEHICLE_DISP_STAT_0,
+    VEHICLE_DISP_STAT_1,
+    VEHICLE_DISP_STAT_2,
+    VEHICLE_DISP_STAT_COUNT
+};
+
+enum VEHICLE_GEAR
+{
+    VEHICLE_GEAR_REVERSE,
+    VEHICLE_GEAR_NEUTRAL,
+    VEHICLE_GEAR_1,
+    VEHICLE_GEAR_2,
+    VEHICLE_GEAR_3,
+    VEHICLE_GEAR_COUNT
+};
+
+typedef struct VEHICLE_TUNING
+{
+    uint16 wheel_template[VEHICLE_AXLE_COUNT];
+    sint16 spring[VEHICLE_AXLE_COUNT];
+    sint16 damper[VEHICLE_AXLE_COUNT];
+    uint8 wheel_flags;
+    uint8 variant;
+    uint8 throttle_limit;
+    uint8 drag;
+    sint32 air_drag;
+    SVECTOR3 inverse_inertia;
+    uint16 mass;
+    uint16 health;
+    sint8 steering_base;
+    sint8 steering_speed;
+    uint8 disp_stats[VEHICLE_DISP_STAT_COUNT];
+} VEHICLE_TUNING;
+
+extern const VEHICLE_TUNING vehicle_tuning[VEHICLE_VARIANT_COUNT];
+
+extern const uint16 vehicle_gear_pitch[VEHICLE_GEAR_COUNT];
+extern const VECTOR3 vehicle_burnout_impulse;
+extern const VECTOR3 vehicle_burnout_point;
 
 typedef struct FOLLOW_CAMERA FOLLOW_CAMERA;
 

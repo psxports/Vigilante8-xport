@@ -9,7 +9,6 @@
       <Configuration>Release</Configuration>
       <Platform>Win32</Platform>
     </ProjectConfiguration>
-
     <ProjectConfiguration Include="Debug|x64">
       <Configuration>Debug</Configuration>
       <Platform>x64</Platform>
@@ -40,7 +39,9 @@
     <WholeProgramOptimization>true</WholeProgramOptimization>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <ImportGroup Label="ExtensionSettings"><Import Project="$(VCTargetsPath)\BuildCustomizations\masm.props" /></ImportGroup>
+  <ImportGroup Label="ExtensionSettings">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.props" />
+  </ImportGroup>
   <PropertyGroup>
     <NativeArch Condition="'$(Platform)'=='Win32'">x86</NativeArch>
     <NativeArch Condition="'$(Platform)'=='x64'">x64</NativeArch>
@@ -105,98 +106,70 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\game_main.c" />
-    <ClCompile Include="..\..\random.c" />
-    <ClCompile Include="..\..\audio_settings.c" />
-    <ClCompile Include="..\..\audio_device.c" />
-    <ClCompile Include="..\..\shell_resources.c" />
-    <ClCompile Include="..\..\game_options.c" />
-    <ClCompile Include="..\..\input_buttons.c" />
-    <ClCompile Include="..\..\input_rumble.c" />
-    <ClCompile Include="..\..\input_queue.c" />
-    <ClCompile Include="..\..\input_replay.c" />
-    <ClCompile Include="..\..\integer_math.c" />
-    <ClCompile Include="..\..\input_bindings.c" />
-    <ClCompile Include="..\..\input_cache.c" />
-    <ClCompile Include="..\..\campaign.c" />
+    <ClCompile Include="..\..\game.c" />
+    <ClCompile Include="..\..\fixed_math.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\object.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\audio.c" />
+    <ClCompile Include="..\..\dll\shell.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\input.c" />
     <ClCompile Include="..\..\profile.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\video_state.c" />
-    <ClCompile Include="..\..\camera_view.c">
+    <ClCompile Include="..\..\video.c" />
+    <ClCompile Include="..\..\camera.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\follow_camera.c" />
-    <ClCompile Include="..\..\timed_path.c" />
-    <ClCompile Include="..\..\scene_background.c">
+    <ClCompile Include="..\..\scene.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <ClCompile Include="..\..\texture.c" />
-    <ClCompile Include="..\..\screen_capture.c" />
     <ClCompile Include="..\..\vram.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <ClCompile Include="..\..\font.c" />
-    <ClCompile Include="..\..\game_text.c" />
+    <ClCompile Include="..\..\text.c" />
     <ClCompile Include="..\..\hud.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\game_error.c" />
     <ClCompile Include="..\..\asset_stream.c" />
-    <ClCompile Include="..\..\model_format.c" />
-    <ClCompile Include="..\..\resource.c" />
-    <ClCompile Include="..\..\object_lifecycle.c" />
-    <ClCompile Include="..\..\object_registry.c" />
-    <ClCompile Include="..\..\object_tree.c" />
-    <ClCompile Include="..\..\object_render.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\object_animation.c" />
-    <ClCompile Include="..\..\ski_snow.c" />
-    <ClCompile Include="..\..\ski_resort.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\oil_field.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\object_classes.c" />
-    <ClCompile Include="..\..\object_events.c" />
-    <ClCompile Include="..\..\ground_model.c" />
     <ClCompile Include="..\..\model.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\flare.c">
+    <ClCompile Include="..\..\resource.c" />
+    <ClCompile Include="..\..\dll\skiresrt.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\matrix_math.c">
+    <ClCompile Include="..\..\dll\oilfield.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\vector_math.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\lighting.c" />
-    <ClCompile Include="..\..\game_clock.c" />
-    <ClCompile Include="..\..\game_flow.c" />
-    <ClCompile Include="..\..\match_state.c" />
-    <ClCompile Include="..\..\frame_callbacks.c" />
     <ClCompile Include="..\..\transition.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <ClCompile Include="..\..\navigation.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\terrain.c" />
+    <ClCompile Include="..\..\terrain.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
     <ClCompile Include="..\..\..\..\xport\src\psx.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_gpu.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_spu.c" />
+    <ClCompile Include="..\..\..\..\xport\src\psx_seq.c" />
     <ClCompile Include="..\..\..\..\xport\src\xport_trace.c" />
     <ClCompile Include="..\..\..\..\xport\src\platform\win\main.c">
       <PreprocessorDefinitions>SHORT_NAME="V8";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ObjectFileName>$(IntDir)xport_main.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\..\dll\load.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\vehicle_physics.h" />
+    <ClInclude Include="..\..\vehicle.h" />
     <ClInclude Include="..\..\..\..\xport\src\xport.h" />
     <ClInclude Include="..\..\..\..\xport\src\psx.h" />
     <ClInclude Include="..\..\..\..\xport\src\xport_trace.h" />
@@ -320,7 +293,9 @@
     </MASM>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-  <ImportGroup Label="ExtensionTargets"><Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" /></ImportGroup>
+  <ImportGroup Label="ExtensionTargets">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
+  </ImportGroup>
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
@@ -328,11 +303,8 @@
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\visibility.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\sprite.c" />
-    <ClCompile Include="..\..\model_template.c" />
     <ClCompile Include="..\..\vehicle_physics.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
@@ -341,26 +313,27 @@
     <ClCompile Include="..\..\saucer.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\vehicle_tuning.c" />
+    <ClCompile Include="..\..\vehicle.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
     <ClCompile Include="..\..\..\..\xport\src\psx_xa.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_stream.c" />
   </ItemGroup>
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\game_events.c" />
   </ItemGroup>
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\audio_tracks.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\level_entry.c" />
+    <ClCompile Include="..\..\level.c">
+      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\shell.c" />
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
@@ -375,8 +348,6 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\movie.c" />
-    <ClCompile Include="..\..\bitmap.c" />
-    <ClCompile Include="..\..\shell_intro.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_press.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_mdec.c" />
     <ClCompile Include="..\..\..\..\xport\src\psx_vlc.c" />
@@ -384,26 +355,17 @@
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\shell_menu.c" />
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\shell_car.c" />
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\shell_quest.c" />
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\level_load.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\terrain_draw.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-  </ItemGroup>
+    </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\vehicle_control.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
@@ -415,27 +377,15 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\shell_options.c">
+    <ClCompile Include="..\..\dll\canynlnd.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\shell_location.c">
+    <ClCompile Include="..\..\dll\casnocty.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\scene.c">
+    <ClCompile Include="..\..\effect.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\shell_credits.c" />
-    <ClCompile Include="..\..\object_lookup.c" />
-    <ClCompile Include="..\..\level_area.c" />
-    <ClCompile Include="..\..\rigid_force.c" />
-    <ClCompile Include="..\..\canyon_boulders.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\casino_blimp.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\effect_particle.c" />
-    <ClCompile Include="..\..\effect_debris.c" />
     <ClCompile Include="..\..\projectile.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
@@ -455,45 +405,23 @@
     <ClCompile Include="..\..\pickup.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\effect_factory.c">
+    <ClCompile Include="..\..\dll\hoovrdam.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\casino_city.c" />
-    <ClCompile Include="..\..\hoover_dam.c">
+    <ClCompile Include="..\..\dll\vallyfrm.c" />
+    <ClCompile Include="..\..\dll\wildwest.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\effect_splash.c" />
-    <ClCompile Include="..\..\valley_farm.c" />
-    <ClCompile Include="..\..\wildwest.c">
+    <ClCompile Include="..\..\pause.c" />
+    <ClCompile Include="..\..\results.c" />
+    <ClCompile Include="..\..\dll\scrtbase.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\pause_menu.c" />
-    <ClCompile Include="..\..\results_statistics.c" />
-    <ClCompile Include="..\..\match_results.c" />
-    <ClCompile Include="..\..\secret_base.c">
+    <ClCompile Include="..\..\dll\airgrave.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
-    <ClCompile Include="..\..\level_release.c" />
-    <ClCompile Include="..\..\vehicle_factory.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\airgrave.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\sand_factory.c" />
-    <ClCompile Include="..\..\vehicle_names.c" />
-    <ClCompile Include="..\..\road_graph.c" />
-    <ClCompile Include="..\..\road_surface.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\collision_impulse.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\collision_height.c">
-      <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-    </ClCompile>
-    <ClCompile Include="..\..\terrain_deformation.c" />
-    <ClCompile Include="..\..\projectile_guidance.c">
+    <ClCompile Include="..\..\dll\sandfact.c" />
+    <ClCompile Include="..\..\road.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <ClCompile Include="..\..\weapon_swarm.c">
@@ -508,8 +436,6 @@
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <ClCompile Include="..\..\weapon_pinball.c" />
-    <ClCompile Include="..\..\model_clip.c" />
-    <ClCompile Include="..\..\game_media.c" />
     <ClCompile Include="..\..\..\..\xport\src\xport_fmv.c" />
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'" Label="XportReleaseSymbols">
@@ -522,7 +448,6 @@
       <ProgramDatabaseFile>$(IntDir)V8-release.pdb</ProgramDatabaseFile>
     </Link>
   </ItemDefinitionGroup>
-
   <Target Name="XportSelectNativeArch" BeforeTargets="PrepareForBuild">
     <ReadLinesFromFile File="$(ProjectDir)..\..\..\_build\native-$(Configuration).arch" Condition="Exists('$(ProjectDir)..\..\..\_build\native-$(Configuration).arch')">
       <Output TaskParameter="Lines" PropertyName="PreviousNativeArch" />

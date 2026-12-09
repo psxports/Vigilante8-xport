@@ -1,8 +1,8 @@
 #ifndef PROJECTILE_H
 #define PROJECTILE_H
 
-#include "object_callback.h"
-#include "vector_math.h"
+#include "object.h"
+#include "fixed_math.h"
 
 typedef struct OWNED_PROJECTILE
 {
@@ -14,14 +14,14 @@ typedef struct PROJECTILE
 {
     OWNED_PROJECTILE owned;
     OBJECT_REF target;
-    VECTOR3 velocity;
-    uint16 timer[2];
+    VECTOR3 vel;
+    sint16 timer[2];
 } PROJECTILE;
 
 extern const OBJECT_TYPE projectile_type;
 
 PROJECTILE *projectile_create(OBJECT *owner, OBJECT *weapon, uint32 kind, OBJECT *effect);
-uint32 projectile_handle_impact(PROJECTILE *projectile, OBJECT *target, uint32 has_contact, uint32 effect_kind, uint32 sound);
+sint32 projectile_handle_impact(PROJECTILE *projectile, OBJECT *target, uint32 has_contact, uint32 effect_kind, uint32 sound);
 
 typedef struct VEHICLE VEHICLE;
 

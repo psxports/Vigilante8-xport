@@ -1,40 +1,37 @@
 #include <stdlib.h>
 
 #include "game.h"
-#include "game_diagnostics.h"
 #include "resource.h"
 #include "object.h"
 #include "asset_stream.h"
 
-RESOURCE *resource_library[RESOURCE_LIBRARY_CAPACITY];
+RESOURCE *res_library[RESOURCE_LIBRARY_CAPACITY];
 
 /* references in file records stay relative; runtime views belong to the resource */
-static const OBJECT_TEMPLATE *resource_find_sibling_template(RESOURCE *resource, uint32 idx, uint32 kind);
+static const OBJECT_TEMPLATE *res_find_sibling_template(RESOURCE *res, uint32 idx, uint32 kind);
 
-static uint8 *resource_data_at(RESOURCE_DATA data, uint32 offset, uint32 count, uint32 stride)
+static uint8 *res_data_at(RESOURCE_DATA data, uint32 offset, uint32 count, uint32 stride)
 {
-    if (data.data == NULL || offset > data.bytes || stride == 0 || count > (data.bytes - offset) / stride || (stride > 1 && (offset & 3u) != 0))
-        game_fatal("Invalid resource span");
+    XASSERT(((((data.data != NULL) && (offset <= data.bytes)) && (stride != 0)) && (count <= (data.bytes - offset) / stride)) && ((stride <= 1) || ((offset & 3) == 0)));
     return data.data + offset;
 }
 
-static void *resource_array(uint32 count, size_t stride)
+static void *res_array(uint32 count, size_t stride)
 {
     void *array = calloc(count, stride);
-    if (count != 0 && array == NULL)
-        game_fatal("Cannot allocate resource views");
+    XASSERT((count == 0) || (array != NULL));
     return array;
 }
 
-RESOURCE *resource_create_bin(RESOURCE_DATA asset)
+RESOURCE *res_create_bin(RESOURCE_DATA asset)
 {
-    FUNCTION_MARKER(0x8001A8FCu, "SLUS_005.10");
-    return resource_create(asset, (RESOURCE_DATA){NULL, 0});
+    FUNCTION_MARKER(0x8001A8FC, "SLUS_005.10");
+    return res_create(asset, (RESOURCE_DATA){NULL, 0});
 }
 
-RESOURCE *resource_read_stream(uint32 bytes, uint32 prepare)
+RESOURCE *res_read_stream(uint32 bytes, uint32 prepare)
 {
-    RESOURCE_DATA asset = {NULL, 0}, animation = {NULL, 0};
+    RESOURCE_DATA asset = {NULL, 0}, anim = {NULL, 0};
     SOUND_BANK *sound = NULL;
     RESOURCE *object;
     uint32 size, tag;
@@ -43,22 +40,20 @@ RESOURCE *resource_read_stream(uint32 bytes, uint32 prepare)
     while (bytes != 0)
     {
         size = asset_read_chunk_header(header, &bytes);
-        tag = (header[0] >> 24) | ((header[0] >> 8) & 0xFF00u) | ((header[0] << 8) & 0xFF0000u) | (header[0] << 24);
+        tag = header[0] >> 24 | header[0] >> 8 & 0xFF00 | header[0] << 8 & 0xFF0000 | header[0] << 24;
         if (tag == 0x42494E20)
         {
             asset.bytes = size;
             asset.data = malloc(size);
-            if (size != 0 && asset.data == NULL)
-                game_fatal("Cannot allocate resource chunk");
+            XASSERT((size == 0) || (asset.data != NULL));
             asset_read_stream(asset.data, size);
         }
         else if (tag == 0x414E4D20)
         {
-            animation.bytes = size;
-            animation.data = malloc(size);
-            if (size != 0 && animation.data == NULL)
-                game_fatal("Cannot allocate resource chunk");
-            asset_read_stream(animation.data, size);
+            anim.bytes = size;
+            anim.data = malloc(size);
+            XASSERT((size == 0) || (anim.data != NULL));
+            asset_read_stream(anim.data, size);
         }
         else if (tag == 0x534E4420)
         {
@@ -67,270 +62,250 @@ RESOURCE *resource_read_stream(uint32 bytes, uint32 prepare)
             asset_seek_stream(size, 0);
         }
     }
-    object = resource_create(asset, animation);
+    object = res_create(asset, anim);
     if (prepare != 0)
-        resource_cache_materials(object);
+        res_cache_materials(object);
     if (sound != 0)
         object->sound_bank = sound;
     return object;
 }
 
-RESOURCE *resource_create(RESOURCE_DATA asset, RESOURCE_DATA animation)
+RESOURCE *res_create(RESOURCE_DATA asset, RESOURCE_DATA anim)
 {
-    uint32 n_idx0, prim_code, run_count, vertex_idx0, vertex_idx1, vertex_idx2;
-    RESOURCE *resource;
+    RESOURCE *res;
     const RESOURCE_BIN *header;
     const MODEL_PART *part;
     const uint32 *model_table, *shape_table, *material_table;
     uint32 idx, offset, part_offset, prim_count, prim_idx;
     uint32 prim_offset;
-    uint32 flags, converted, n_idx, n_idx1, n_idx2, type, step;
+    uint32 flags, converted;
     MODEL_PRIM_PREP prep;
     MODEL_SOURCE_PRIM *prim;
     MODEL_SOURCE_MULTI_INDEX *indexed;
     MODEL_SOURCE_G3 *prim_g3;
     MODEL_SOURCE_GT3 *prim_gt3;
-    FUNCTION_MARKER(0x8001A640u, "SLUS_005.10");
-    if (((uintptr)asset.data & 3u) != 0 || (animation.data != NULL && (((uintptr)animation.data & 3u) != 0 || animation.bytes < 4u)))
-        game_fatal("Unaligned resource input");
-    header = (const RESOURCE_BIN *)resource_data_at(asset, 0, 1, sizeof(*header));
-    model_table = (const uint32 *)resource_data_at(asset, header->model_table_reference, header->model_count, sizeof(*model_table));
-    shape_table = (const uint32 *)resource_data_at(asset, header->col_shape_table_reference, header->col_shape_count, sizeof(*shape_table));
-    material_table = (const uint32 *)resource_data_at(asset, header->material_table_reference, header->material_count, sizeof(*material_table));
-    resource = resource_array(1, sizeof(*resource));
-    resource->bin = asset;
-    resource->animation = animation;
-    resource->model_count = header->model_count;
-    resource->col_shape_count = header->col_shape_count;
-    resource->material_count = header->material_count;
-    resource->template_count = header->template_count;
-    resource->templates = (OBJECT_TEMPLATE *)resource_data_at(asset, sizeof(*header), header->template_count, sizeof(OBJECT_TEMPLATE));
-    resource->models = resource_array(resource->model_count, sizeof(*resource->models));
-    resource->col_shapes = resource_array(resource->col_shape_count, sizeof(*resource->col_shapes));
-    resource->material_images = resource_array(resource->material_count, sizeof(*resource->material_images));
-    resource->materials = resource_array(resource->material_count, sizeof(*resource->materials));
-    for (idx = 0; idx < resource->model_count; ++idx)
+    FUNCTION_MARKER(0x8001A640, "SLUS_005.10");
+    XASSERT((((uintptr)asset.data & 3u) == 0) && ((anim.data == NULL) || ((((uintptr)anim.data & 3u) == 0) && (anim.bytes >= 4))));
+    header = (const RESOURCE_BIN *)res_data_at(asset, 0, 1, sizeof(*header));
+    model_table = (const uint32 *)res_data_at(asset, header->model_table_reference, header->model_count, sizeof(*model_table));
+    shape_table = (const uint32 *)res_data_at(asset, header->col_shape_table_reference, header->col_shape_count, sizeof(*shape_table));
+    material_table = (const uint32 *)res_data_at(asset, header->material_table_reference, header->material_count, sizeof(*material_table));
+    res = res_array(1, sizeof(*res));
+    res->bin = asset;
+    res->anim = anim;
+    res->model_count = header->model_count;
+    res->col_shape_count = header->col_shape_count;
+    res->material_count = header->material_count;
+    res->template_count = header->template_count;
+    res->templates = (OBJECT_TEMPLATE *)res_data_at(asset, sizeof(*header), header->template_count, sizeof(OBJECT_TEMPLATE));
+    res->models = res_array(res->model_count, sizeof(*res->models));
+    res->col_shapes = res_array(res->col_shape_count, sizeof(*res->col_shapes));
+    res->material_images = res_array(res->material_count, sizeof(*res->material_images));
+    res->materials = res_array(res->material_count, sizeof(*res->materials));
+    for (idx = 0; idx < res->model_count; ++idx)
     {
         offset = model_table[idx];
-        if (offset > asset.bytes - header->model_table_reference)
-            game_fatal("Invalid model offset");
+        XASSERT(offset <= asset.bytes - header->model_table_reference);
         part_offset = header->model_table_reference + offset;
-        part = (const MODEL_PART *)resource_data_at(asset, part_offset, 1, sizeof(*part));
-        resource->models[idx].rec = part;
-        if (part->vertex_reference > asset.bytes - part_offset || part->n_reference > asset.bytes - part_offset || part->prim_reference > asset.bytes - part_offset)
-            game_fatal("Invalid model data offset");
-        resource->models[idx].vertices = (SVECTOR *)resource_data_at(asset, part_offset + part->vertex_reference, part->vertex_count, sizeof(SVECTOR));
-        resource->models[idx].ns = (SVECTOR *)resource_data_at(asset, part_offset + part->n_reference, part->n_count, sizeof(SVECTOR));
+        part = (const MODEL_PART *)res_data_at(asset, part_offset, 1, sizeof(*part));
+        res->models[idx].rec = part;
+        XASSERT(((part->vertex_reference <= asset.bytes - part_offset) && (part->n_reference <= asset.bytes - part_offset)) && (part->prim_reference <= asset.bytes - part_offset));
+        res->models[idx].vertices = (SVECTOR *)res_data_at(asset, part_offset + part->vertex_reference, part->vertex_count, sizeof(SVECTOR));
+        res->models[idx].ns = (SVECTOR *)res_data_at(asset, part_offset + part->n_reference, part->n_count, sizeof(SVECTOR));
         prim_offset = part_offset + part->prim_reference;
-        resource->models[idx].prims = (MODEL_SOURCE_PRIM *)resource_data_at(asset, prim_offset, 0, 1);
+        res->models[idx].prims = (MODEL_SOURCE_PRIM *)res_data_at(asset, prim_offset, 0, 1);
         prim_count = part->prim_count;
-        prim_idx = 0u;
+        prim_idx = 0;
         while (prim_idx < prim_count)
         {
-            prim = (MODEL_SOURCE_PRIM *)resource_data_at(asset, prim_offset, 1, sizeof(*prim));
+            prim = (MODEL_SOURCE_PRIM *)res_data_at(asset, prim_offset, 1, sizeof(*prim));
             flags = prim->color.code;
-            converted = ((flags & 15u) << 2u) | ((flags & 0x80u) ? 0x40u : 0u);
-            if ((flags & 0x10u) != 0u)
-                converted |= 2u;
-            if ((flags & 0x40u) != 0u)
-                converted |= 0x80u;
-            vertex_idx0 = prim->vertex[0];
-            vertex_idx1 = prim->vertex[1];
-            vertex_idx2 = prim->vertex[2];
+            converted = (flags & 15) << 2 | ((flags & 0x80) ? 0x40 : 0);
+            if ((flags & 0x10) != 0)
+                converted |= 2;
+            if ((flags & 0x40) != 0)
+                converted |= 0x80;
             prim->color.code = converted;
-            type = (converted >> 2u) & 15u;
-            prim->vertex[0] = vertex_idx0 << 3u;
-            prim->vertex[1] = vertex_idx1 << 3u;
-            prim->vertex[2] = vertex_idx2 << 3u;
-            prep = model_prim_formats[type].prep;
+            prim->vertex[0] = (uint32)prim->vertex[0] << 3;
+            prim->vertex[1] = (uint32)prim->vertex[1] << 3;
+            prim->vertex[2] = (uint32)prim->vertex[2] << 3;
+            prep = model_prim_formats[(converted >> 2 & 15)].prep;
             switch (prep)
             {
                 case MODEL_PREP_GT3:
-                    prim_gt3 = (MODEL_SOURCE_GT3 *)resource_data_at(asset, prim_offset, 1, sizeof(*prim_gt3));
-                    prim_gt3->colors[1].code = 0x34u;
-                    prim_gt3->colors[0].code = 0x34u;
+                    prim_gt3 = (MODEL_SOURCE_GT3 *)res_data_at(asset, prim_offset, 1, sizeof(*prim_gt3));
+                    prim_gt3->colors[1].code = 0x34;
+                    prim_gt3->colors[0].code = 0x34;
                     break;
                 case MODEL_PREP_G3:
-                    prim_g3 = (MODEL_SOURCE_G3 *)resource_data_at(asset, prim_offset, 1, sizeof(*prim_g3));
-                    prim_g3->colors[1].code = 0x30u;
-                    prim_g3->colors[0].code = 0x30u;
+                    prim_g3 = (MODEL_SOURCE_G3 *)res_data_at(asset, prim_offset, 1, sizeof(*prim_g3));
+                    prim_g3->colors[1].code = 0x30;
+                    prim_g3->colors[0].code = 0x30;
                     break;
                 case MODEL_PREP_INDEX3:
-                    n_idx = prim->argument.idx;
-                    prim->argument.idx = n_idx << 3u;
+                    prim->argument.idx = (uint32)prim->argument.idx << 3;
                     break;
                 case MODEL_PREP_INDEX3_5:
-                    indexed = (MODEL_SOURCE_MULTI_INDEX *)resource_data_at(asset, prim_offset, 1, sizeof(*indexed));
-                    n_idx0 = indexed->extra_idx[0];
-                    n_idx1 = indexed->extra_idx[1];
-                    n_idx2 = indexed->extra_idx[2];
-                    indexed->extra_idx[0] = n_idx0 << 3u;
-                    indexed->extra_idx[1] = n_idx1 << 3u;
-                    indexed->extra_idx[2] = n_idx2 << 3u;
+                    indexed = (MODEL_SOURCE_MULTI_INDEX *)res_data_at(asset, prim_offset, 1, sizeof(*indexed));
+                    indexed->extra_idx[0] = (uint32)indexed->extra_idx[0] << 3;
+                    indexed->extra_idx[1] = (uint32)indexed->extra_idx[1] << 3;
+                    indexed->extra_idx[2] = (uint32)indexed->extra_idx[2] << 3;
                     break;
                 case MODEL_PREP_SET_BIT0:
-                    prim_code = prim->color.code;
-                    prim->color.code = prim_code | 1u;
+                    prim->color.code |= 1;
                     break;
                 case MODEL_PREP_SKIP_WORDS:
-                    run_count = prim->argument.run_count;
-                    prim_offset += run_count << 2u;
+                    prim_offset += (uint32)prim->argument.run_count << 2;
                     break;
                 case MODEL_PREP_NONE:
                     break;
             }
-            flags = prim->color.code;
-            step = model_prim_formats[(flags & 0x3Cu) >> 2].src_size;
             prim_count = part->prim_count;
-            prim_idx += 1u;
-            prim_offset += step;
+            prim_idx += 1;
+            prim_offset += model_prim_formats[((uint32)prim->color.code & 0x3C) >> 2].src_size;
         }
     }
-    for (idx = 0; idx < resource->col_shape_count; ++idx)
+    for (idx = 0; idx < res->col_shape_count; ++idx)
     {
         offset = shape_table[idx];
-        if (offset > asset.bytes - header->col_shape_table_reference)
-            game_fatal("Invalid collision data offset");
+        XASSERT(offset <= asset.bytes - header->col_shape_table_reference);
         offset += header->col_shape_table_reference;
-        resource->col_shapes[idx].recs = (const COLLISION_SHAPE *)resource_data_at(asset, offset, 1, sizeof(COLLISION_SHAPE));
-        resource->col_shapes[idx].bytes = asset.bytes - offset;
+        res->col_shapes[idx].recs = (const COLLISION_SHAPE *)res_data_at(asset, offset, 1, sizeof(COLLISION_SHAPE));
+        res->col_shapes[idx].bytes = asset.bytes - offset;
     }
-    for (idx = 0; idx < resource->material_count; ++idx)
+    for (idx = 0; idx < res->material_count; ++idx)
     {
         offset = material_table[idx];
-        if (offset > asset.bytes - header->material_table_reference)
-            game_fatal("Invalid material offset");
+        XASSERT(offset <= asset.bytes - header->material_table_reference);
         offset += header->material_table_reference;
-        resource->material_images[idx].data = resource_data_at(asset, offset, 0, 1);
-        resource->material_images[idx].bytes = asset.bytes - offset;
+        res->material_images[idx].data = res_data_at(asset, offset, 0, 1);
+        res->material_images[idx].bytes = asset.bytes - offset;
     }
-    return resource;
+    return res;
 }
 
-void resource_cache_materials(RESOURCE *resource)
+void res_cache_materials(RESOURCE *res)
 {
     uint32 idx;
-    FUNCTION_MARKER(0x8001A91Cu, "SLUS_005.10");
-    for (idx = 0; idx < resource->material_count; ++idx)
-        (void)resource_acquire_tex(resource, idx & 0xFFFFu);
+    FUNCTION_MARKER(0x8001A91C, "SLUS_005.10");
+    for (idx = 0; idx < res->material_count; ++idx)
+    {
+        res_acquire_tex(res, idx & 0xFFFF);
+    }
 }
 
-uint32 resource_clear_materials(RESOURCE *resource)
+uint32 res_clear_materials(RESOURCE *res)
 {
     uint32 idx = 0, val = 0;
-    FUNCTION_MARKER(0x8001A994u, "SLUS_005.10");
-    while (idx < resource->material_count)
+    FUNCTION_MARKER(0x8001A994, "SLUS_005.10");
+    while (idx < res->material_count)
     {
-        (void)tex_release(&resource->materials[idx]);
+        tex_release(&res->materials[idx]);
         ++idx;
-        val = idx < resource->material_count;
+        val = idx < res->material_count;
     }
     return val;
 }
 
-static uint32 resource_free_desc(RESOURCE *resource)
+static uint32 res_free_desc(RESOURCE *res)
 {
     uint32 result;
-    FUNCTION_MARKER(0x8001AA0Cu, "SLUS_005.10");
-    result = resource_clear_materials(resource);
-    free(resource->models);
-    free(resource->col_shapes);
-    free(resource->material_images);
-    free(resource->materials);
-    free(resource);
+    FUNCTION_MARKER(0x8001AA0C, "SLUS_005.10");
+    result = res_clear_materials(res);
+    free(res->models);
+    free(res->col_shapes);
+    free(res->material_images);
+    free(res->materials);
+    free(res);
     return result;
 }
 
-uint32 resource_destroy(RESOURCE *resource)
+uint32 res_destroy(RESOURCE *res)
 {
-    RESOURCE_DATA bin = resource->bin;
+    RESOURCE_DATA bin = res->bin;
     uint32 result;
-    FUNCTION_MARKER(0x8001AA38u, "SLUS_005.10");
-    free(resource->animation.data);
-    if (resource->sound_bank != 0)
-        audio_bank_destroy(resource->sound_bank);
-    result = resource_free_desc(resource);
+    FUNCTION_MARKER(0x8001AA38, "SLUS_005.10");
+    free(res->anim.data);
+    if (res->sound_bank != 0)
+        audio_bank_destroy(res->sound_bank);
+    result = res_free_desc(res);
     free(bin.data);
     return result;
 }
 
-RESOURCE_DATA resource_animation_stream(RESOURCE *resource, uint32 idx)
+RESOURCE_DATA res_anim_stream(RESOURCE *res, uint32 idx)
 {
     RESOURCE_DATA result = {0};
     const uint32 *table;
     uint32 offset;
-    FUNCTION_MARKER(0x8001AB98u, "SLUS_005.10");
-    if (resource->animation.data == NULL)
+    FUNCTION_MARKER(0x8001AB98, "SLUS_005.10");
+    if (res->anim.data == NULL)
         return result;
-    idx &= 0xFFFFu;
-    table = (const uint32 *)resource_data_at(resource->animation, 4, idx + 1, sizeof(uint32));
+    idx &= 0xFFFF;
+    table = (const uint32 *)res_data_at(res->anim, 4, idx + 1, sizeof(uint32));
     offset = table[idx];
     if (offset == 0)
         return result;
-    result.data = resource_data_at(resource->animation, offset, 1, 1);
-    result.bytes = resource->animation.bytes - offset;
+    result.data = res_data_at(res->anim, offset, 1, 1);
+    result.bytes = res->anim.bytes - offset;
     return result;
 }
 
-TEXTURE *resource_get_tex(RESOURCE *resource, uint32 idx)
+TEXTURE *res_get_tex(RESOURCE *res, uint32 idx)
 {
     TEXTURE *tex;
     RESOURCE_DATA image;
-    FUNCTION_MARKER(0x8001B36Cu, "SLUS_005.10");
-    idx &= 0xFFFFu;
-    if (idx >= resource->material_count)
-        game_fatal("Invalid material index");
-    tex = &resource->materials[idx];
+    FUNCTION_MARKER(0x8001B36C, "SLUS_005.10");
+    idx &= 0xFFFF;
+    XASSERT(idx < res->material_count);
+    tex = &res->materials[idx];
     if (tex->ready == 0)
     {
-        image = resource->material_images[idx];
+        image = res->material_images[idx];
         tex_load_data(image.data, image.bytes, tex);
     }
     return tex;
 }
 
-TEXTURE *resource_acquire_tex(RESOURCE *resource, uint32 idx)
+TEXTURE *res_acquire_tex(RESOURCE *res, uint32 idx)
 {
     TEXTURE *tex;
     RESOURCE_DATA image;
     uint32 count;
-    FUNCTION_MARKER(0x8001B3D4u, "SLUS_005.10");
-    idx &= 0xFFFFu;
-    if (idx >= resource->material_count)
-        game_fatal("Invalid material index");
-    tex = &resource->materials[idx];
-    count = tex->ready + 1u;
+    FUNCTION_MARKER(0x8001B3D4, "SLUS_005.10");
+    idx &= 0xFFFF;
+    XASSERT(idx < res->material_count);
+    tex = &res->materials[idx];
+    count = tex->ready + 1;
     tex->ready = count;
-    if ((count & 0xFFFFu) == 1u)
+    if ((count & 0xFFFF) == 1)
     {
-        image = resource->material_images[idx];
+        image = res->material_images[idx];
         tex_load_data(image.data, image.bytes, tex);
     }
     return tex;
 }
 
-const OBJECT_TEMPLATE *resource_find_child_template(RESOURCE *resource, uint32 idx, uint32 kind)
+const OBJECT_TEMPLATE *res_find_child_template(RESOURCE *res, uint32 idx, uint32 kind)
 {
     const OBJECT_TEMPLATE *parent;
-    FUNCTION_MARKER(0x8001AFFCu, "SLUS_005.10");
-    idx &= 0xFFFFu;
-    if (idx >= resource->template_count)
-        game_fatal("Invalid template index");
-    parent = &resource->templates[idx];
-    return resource_find_sibling_template(resource, parent->child, kind & 0xFFFFu);
+    FUNCTION_MARKER(0x8001AFFC, "SLUS_005.10");
+    idx &= 0xFFFF;
+    XASSERT(idx < res->template_count);
+    parent = &res->templates[idx];
+    return res_find_sibling_template(res, parent->child, kind & 0xFFFF);
 }
 
-static const OBJECT_TEMPLATE *resource_find_sibling_template(RESOURCE *resource, uint32 idx, uint32 kind)
+static const OBJECT_TEMPLATE *res_find_sibling_template(RESOURCE *res, uint32 idx, uint32 kind)
 {
     const OBJECT_TEMPLATE *entry;
-    FUNCTION_MARKER(0x8001AFA0u, "SLUS_005.10");
-    idx &= 0xFFFFu;
-    kind &= 0xFFFFu;
-    while (idx != 0xFFFFu)
+    FUNCTION_MARKER(0x8001AFA0, "SLUS_005.10");
+    idx &= 0xFFFF;
+    kind &= 0xFFFF;
+    while (idx != 0xFFFF)
     {
-        if (idx >= resource->template_count)
-            game_fatal("Invalid sibling template index");
-        entry = &resource->templates[idx];
+        XASSERT(idx < res->template_count);
+        entry = &res->templates[idx];
         if (entry->model == kind)
             return entry;
         idx = entry->next;
@@ -340,22 +315,20 @@ static const OBJECT_TEMPLATE *resource_find_sibling_template(RESOURCE *resource,
 
 static const OBJECT_TEMPLATE *object_find_material_template(const OBJECT *object)
 {
-    RESOURCE *resource;
+    RESOURCE *res;
     uint32 idx;
     const OBJECT_TEMPLATE *node;
-    FUNCTION_MARKER(0x8001B1F8u, "SLUS_005.10");
-    resource = object->resource;
-    idx = object->template_idx;
-    if (idx >= resource->template_count)
-        game_fatal("Invalid material template parent index");
-    node = &resource->templates[idx];
+    FUNCTION_MARKER(0x8001B1F8, "SLUS_005.10");
+    res = object->res;
+    idx = object->tpl;
+    XASSERT(idx < res->template_count);
+    node = &res->templates[idx];
     idx = node->child;
-    while (idx != 0xFFFFu)
+    while (idx != 0xFFFF)
     {
-        if (idx >= resource->template_count)
-            game_fatal("Invalid material template index");
-        node = &resource->templates[idx];
-        if ((node->model >> 12) == 11u)
+        XASSERT(idx < res->template_count);
+        node = &res->templates[idx];
+        if (node->model >> 12 == 11)
             return node;
         idx = node->next;
     }
@@ -369,35 +342,31 @@ TEXTURE *object_acquire_hud_tex(const OBJECT *object)
     const RESOURCE_MODEL *model;
     const MODEL_SOURCE_TEXTURED *prim;
     TEXTURE *tex;
-    uint32 idx, prim_offset, material_base, material_idx;
-    FUNCTION_MARKER(0x8001B270u, "SLUS_005.10");
+    uint32 idx, prim_offset;
+    FUNCTION_MARKER(0x8001B270, "SLUS_005.10");
     entry = object_find_material_template(object);
     if (entry == NULL)
         return NULL;
-    owner = object->resource;
+    owner = object->res;
     idx = entry->model;
-    if ((idx & 0xFFFu) >= owner->model_count)
-        game_fatal("Invalid HUD texture model");
-    model = &owner->models[idx & 0xFFFu];
+    XASSERT((idx & 0xFFF) < owner->model_count);
+    model = &owner->models[idx & 0xFFF];
     prim_offset = (uint32)((const uint8 *)model->prims - owner->bin.data);
-    prim = (const MODEL_SOURCE_TEXTURED *)resource_data_at(owner->bin, prim_offset, 1, sizeof(*prim));
-    material_idx = prim->material & 0x3FFFu;
-    material_base = model->rec->material_base;
-    tex = resource_acquire_tex(owner, (material_base + material_idx) & 0xFFFFu);
-    tex->page = (uint16)(tex->page | 0x20u);
+    prim = (const MODEL_SOURCE_TEXTURED *)res_data_at(owner->bin, prim_offset, 1, sizeof(*prim));
+    tex = res_acquire_tex(owner, model->rec->material_base + (prim->material & 0x3FFF) & 0xFFFF);
+    tex->page = (uint16)(tex->page | 0x20);
     return tex;
 }
 
 const OBJECT_TEMPLATE *object_find_template(const OBJECT *object, uint32 kind)
 {
-    RESOURCE *resource;
+    RESOURCE *res;
     const OBJECT_TEMPLATE *parent;
     uint32 idx;
-    FUNCTION_MARKER(0x8001B038u, "SLUS_005.10");
-    resource = object->resource;
-    idx = object->template_idx;
-    if (idx >= resource->template_count)
-        game_fatal("Invalid object template index");
-    parent = &resource->templates[idx];
-    return resource_find_sibling_template(resource, parent->child, kind & 0xFFFFu);
+    FUNCTION_MARKER(0x8001B038, "SLUS_005.10");
+    res = object->res;
+    idx = object->tpl;
+    XASSERT(idx < res->template_count);
+    parent = &res->templates[idx];
+    return res_find_sibling_template(res, parent->child, kind & 0xFFFF);
 }

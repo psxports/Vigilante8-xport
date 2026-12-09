@@ -1,7 +1,6 @@
 #include <stdio.h>
 
 #include "game.h"
-#include "game_diagnostics.h"
 #include "movie.h"
 #include "xport_trace.h"
 
@@ -41,7 +40,7 @@ static void video_game_prepare(MOVIE_CONTEXT *context)
 {
     if (!context->prepared)
     {
-        (void)vram_clear();
+        vram_clear();
         context->prepared = 1;
     }
 }
@@ -57,7 +56,7 @@ static sint32 video_game_tick(void *opaque)
     MOVIE_CONTEXT *context = opaque;
     video_game_prepare(context);
     if (context->mask != 0)
-        (void)input_poll();
+        input_poll();
     return 1;
 }
 
@@ -80,16 +79,8 @@ uint32 game_movie_play(const char *path, uint32 mode, uint32 mask)
     char src[260];
     sint32 result;
     /* Reviewed callers use RGB24 and either held buttons or rising edges */
-    if (mode != 1 || (held != 0 && edges != 0 && held != edges))
-    {
-        GAME_DEBUG_FPRINTF(stderr, "V8: unsupported fullscreen movie arguments mode=%u mask=%08X\n", mode, mask);
+    if (mode != 1 || held != 0 && edges != 0 && held != edges || !movie_data_path(path, src, sizeof(src)))
         return 0;
-    }
-    if (!movie_data_path(path, src, sizeof(src)))
-    {
-        GAME_DEBUG_FPRINTF(stderr, "V8: invalid fullscreen movie path\n");
-        return 0;
-    }
     context.mask = mask;
     presentation.width = 320;
     presentation.height = 240;
@@ -107,7 +98,6 @@ uint32 game_movie_play(const char *path, uint32 mode, uint32 mask)
     result = xport_fmv_play_configured(src, 0, 0, &playback);
     if (result < 0)
     {
-        GAME_DEBUG_FPRINTF(stderr, "V8: fullscreen movie playback failed: %s\n", path);
         return 0;
     }
     return result == 1 || result == 2;

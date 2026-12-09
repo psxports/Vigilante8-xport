@@ -2,11 +2,11 @@
 #define RESOURCE_H
 
 #include "xport.h"
-#include "audio_device.h"
-#include "model_format.h"
-#include "vector_math.h"
+#include "audio.h"
+#include "model.h"
+#include "fixed_math.h"
 #include "texture.h"
-#include "collision_format.h"
+#include "collision.h"
 
 typedef struct OBJECT OBJECT;
 
@@ -22,17 +22,12 @@ typedef struct RESOURCE_BIN
     uint32 template_count;
 } RESOURCE_BIN;
 
-typedef struct TEMPLATE_ROTATION
-{
-    sint16 x, y, z;
-} TEMPLATE_ROTATION;
-
 typedef struct OBJECT_TEMPLATE
 {
     uint16 model;
     sint16 col_shape;
     VECTOR3 pos;
-    TEMPLATE_ROTATION rotation;
+    SVECTOR3 rot;
     sint16 id;
     uint16 next;
     uint16 child;
@@ -55,7 +50,7 @@ typedef struct RESOURCE_MODEL
 typedef struct RESOURCE
 {
     RESOURCE_DATA bin;
-    RESOURCE_DATA animation;
+    RESOURCE_DATA anim;
     SOUND_BANK *sound_bank;
     uint32 model_count;
     RESOURCE_MODEL *models;
@@ -73,20 +68,20 @@ enum
     RESOURCE_LIBRARY_CAPACITY = 64
 };
 
-extern RESOURCE *resource_library[RESOURCE_LIBRARY_CAPACITY];
+extern RESOURCE *res_library[RESOURCE_LIBRARY_CAPACITY];
 
 /* input buffers transfer ownership; views and materials live until resource destruction */
-RESOURCE *resource_create(RESOURCE_DATA asset, RESOURCE_DATA animation);
-RESOURCE *resource_create_bin(RESOURCE_DATA asset);
-RESOURCE *resource_read_stream(uint32 bytes, uint32 prepare);
-void resource_cache_materials(RESOURCE *resource);
-uint32 resource_clear_materials(RESOURCE *resource);
-uint32 resource_destroy(RESOURCE *resource);
-RESOURCE_DATA resource_animation_stream(RESOURCE *resource, uint32 idx);
-TEXTURE *resource_get_tex(RESOURCE *resource, uint32 idx);
-TEXTURE *resource_acquire_tex(RESOURCE *resource, uint32 idx);
+RESOURCE *res_create(RESOURCE_DATA asset, RESOURCE_DATA anim);
+RESOURCE *res_create_bin(RESOURCE_DATA asset);
+RESOURCE *res_read_stream(uint32 bytes, uint32 prepare);
+void res_cache_materials(RESOURCE *res);
+uint32 res_clear_materials(RESOURCE *res);
+uint32 res_destroy(RESOURCE *res);
+RESOURCE_DATA res_anim_stream(RESOURCE *res, uint32 idx);
+TEXTURE *res_get_tex(RESOURCE *res, uint32 idx);
+TEXTURE *res_acquire_tex(RESOURCE *res, uint32 idx);
 
-const OBJECT_TEMPLATE *resource_find_child_template(RESOURCE *resource, uint32 idx, uint32 kind);
+const OBJECT_TEMPLATE *res_find_child_template(RESOURCE *res, uint32 idx, uint32 kind);
 
 uint32 object_find_effect_template(const OBJECT *object);
 const OBJECT_TEMPLATE *object_find_template(const OBJECT *object, uint32 kind);

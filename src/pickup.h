@@ -1,11 +1,11 @@
 #ifndef PICKUP_H
 #define PICKUP_H
 
-#include "object_callback.h"
+#include "object.h"
 
 OBJECT *pickup_spawn_from_src(uint32 mask, OBJECT *src);
 
-OBJECT *pickup_spawn_falling(uint32 mask, const sint32 *pos, const sint32 *velocity);
+OBJECT *pickup_spawn_falling(uint32 mask, const sint32 *pos, const sint32 *vel);
 intptr pickup_handle_destroyed_object(OBJECT *object);
 uint32 pickup_fill_weapons(uint32 mask);
 uint32 pickup_fill_supplies(void);

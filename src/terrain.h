@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 #include "psx.h"
-#include "vector_math.h"
+#include "fixed_math.h"
 #include "texture.h"
 
 typedef struct TERRAIN_ZONE

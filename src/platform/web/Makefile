@@ -3,118 +3,65 @@ SHORT_NAME := V8
 FULL_NAME := Vigilante 8
 APP_DEFINES := -DXPORT_NATIVE_CD=1 -DMDEC_CUSTOM=1 -DXPORT_PAD_STATE_PSYQ43 -DFIELD_RATE=60 -DWND_WIDTH=960 -DWND_HEIGHT=720 -DWND_TITLE='"Vigilante 8 (xport)"'
 APP_SOURCES := \
-	../../game_main.c \
-	../../random.c \
-	../../audio_settings.c \
-	../../audio_device.c \
-	../../shell_resources.c \
-	../../game_options.c \
-	../../input_buttons.c \
-	../../input_rumble.c \
-	../../input_queue.c \
-	../../input_replay.c \
-	../../integer_math.c \
-	../../input_bindings.c \
-	../../input_cache.c \
-	../../campaign.c \
+	../../game.c \
+	../../object.c \
+	../../fixed_math.c \
+	../../audio.c \
+	../../dll/shell.c \
+	../../input.c \
 	../../profile.c \
-	../../video_state.c \
-	../../camera_view.c \
-	../../follow_camera.c \
-	../../timed_path.c \
-	../../scene_background.c \
+	../../video.c \
+	../../camera.c \
+	../../scene.c \
 	../../texture.c \
-	../../screen_capture.c \
 	../../vram.c \
 	../../font.c \
-	../../game_text.c \
+	../../text.c \
 	../../hud.c \
-	../../game_error.c \
 	../../asset_stream.c \
-	../../model_format.c \
-	../../resource.c \
-	../../object_lifecycle.c \
-	../../object_registry.c \
-	../../object_tree.c \
-	../../object_render.c \
-	../../object_animation.c \
-	../../ski_snow.c \
-	../../ski_resort.c \
-	../../oil_field.c \
-	../../object_classes.c \
-	../../object_events.c \
-	../../ground_model.c \
 	../../model.c \
-	../../flare.c \
-	../../matrix_math.c \
-	../../vector_math.c \
-	../../lighting.c \
-	../../game_clock.c \
-	../../game_flow.c \
-	../../match_state.c \
-	../../frame_callbacks.c \
+	../../resource.c \
+	../../dll/skiresrt.c \
+	../../dll/oilfield.c \
 	../../transition.c \
 	../../navigation.c \
 	../../terrain.c \
-	../../visibility.c \
-	../../sprite.c \
-	../../model_template.c \
 	../../vehicle_physics.c \
-	../../vehicle_death.c ../../vehicle_damage.c \
+	../../vehicle_death.c \
+	../../vehicle_damage.c \
 	../../saucer.c \
-	../../vehicle_tuning.c \
-	../../game_events.c \
-	../../audio_tracks.c \
-	../../level_entry.c \
-	../../shell.c \
+	../../vehicle.c \
+	../../level.c \
+	../../dll/load.c \
 	../../movie.c \
-	../../bitmap.c \
-	../../shell_intro.c \
-	../../shell_menu.c \
-	../../shell_car.c \
-	../../shell_quest.c \
-	../../level_load.c \
-	../../terrain_draw.c \
 	../../vehicle_control.c \
 	../../collision.c \
-	../../shell_options.c \
-	../../shell_location.c \
-	../../scene.c \
-	../../shell_credits.c \
-	../../object_lookup.c \
-	../../level_area.c \
-	../../rigid_force.c \
-	../../canyon_boulders.c \
-	../../casino_blimp.c \
-	../../effect_particle.c ../../effect_debris.c ../../projectile.c ../../weapon.c ../../weapon_scatter.c ../../weapon_quake.c ../../weapon_trail.c ../../weapon_special.c ../../pickup.c ../../effect_factory.c \
-	../../casino_city.c \
-	../../hoover_dam.c \
-	../../effect_splash.c \
-	../../valley_farm.c \
-	../../wildwest.c \
-	../../pause_menu.c \
-	../../results_statistics.c \
-	../../match_results.c \
-	../../secret_base.c \
-	../../level_release.c \
-	../../vehicle_factory.c \
-	../../airgrave.c \
-	../../sand_factory.c \
-	../../vehicle_names.c \
-	../../road_graph.c \
-	../../road_surface.c \
-	../../collision_impulse.c \
-	../../collision_height.c \
-	../../terrain_deformation.c \
-	../../projectile_guidance.c \
+	../../dll/canynlnd.c \
+	../../dll/casnocty.c \
+	../../effect.c \
+	../../projectile.c \
+	../../weapon.c \
+	../../weapon_scatter.c \
+	../../weapon_quake.c \
+	../../weapon_trail.c \
+	../../weapon_special.c \
+	../../pickup.c \
+	../../dll/hoovrdam.c \
+	../../dll/vallyfrm.c \
+	../../dll/wildwest.c \
+	../../pause.c \
+	../../results.c \
+	../../dll/scrtbase.c \
+	../../dll/airgrave.c \
+	../../dll/sandfact.c \
+	../../road.c \
 	../../weapon_swarm.c \
 	../../weapon_cloud.c \
 	../../weapon_emitter.c \
 	../../weapon_delayed.c \
 	../../weapon_critter.c \
-	../../weapon_pinball.c \
-	../../model_clip.c \
-	../../game_media.c
+	../../weapon_pinball.c
+
 WEB_EXCLUDE_FILES := DATA/REDBOOK/*.RAW \
 	BOOT/SLUS_005.10 \
 	DATA/SLUS_005.10 \

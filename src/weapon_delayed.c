@@ -3,74 +3,42 @@
 #include "game.h"
 #include "weapon.h"
 
-static uint32 delayed_trail_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
+static sint32 delayed_trail_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
     PROJECTILE *projectile = (PROJECTILE *)object;
-    uint32 pos;
-    uint32 velocity;
-    uint32 z;
-    sint32 product;
-    sint32 y_product;
-    sint32 z_product;
-    uint32 angle;
-    uint32 spin;
     FUNCTION_MARKER(0x80039274, "SLUS_005.10");
     if (mode == 0)
     {
-        pos = object->pos.x;
-        velocity = projectile->velocity.v[0];
-        object->pos.x = pos + velocity;
-        pos = object->pos.y;
-        velocity = projectile->velocity.v[1];
-        z = object->pos.z;
-        object->pos.y = pos + velocity;
-        velocity = projectile->velocity.v[2];
-        object->pos.z = z + velocity;
-        velocity = projectile->velocity.v[0];
-        product = velocity * 3968;
-        projectile->velocity.v[0] = product >> 12;
-        velocity = projectile->velocity.v[1];
-        y_product = velocity * 3968;
-        velocity = projectile->velocity.v[2];
-        z_product = velocity * 3968;
-        projectile->velocity.v[1] = y_product >> 12;
-        projectile->velocity.v[2] = z_product >> 12;
-        angle = (uint16)object->rotation.z;
-        spin = projectile->timer[1];
-        object->rotation.z = angle + spin;
+        object->pos.x += projectile->vel.x;
+        object->pos.y += projectile->vel.y;
+        object->pos.z += projectile->vel.z;
+        projectile->vel.x = (projectile->vel.x * 3968) >> 12;
+        projectile->vel.y = (projectile->vel.y * 3968) >> 12;
+        projectile->vel.z = (projectile->vel.z * 3968) >> 12;
+        object->rot.z += projectile->timer[1];
         object_update_matrix(object);
     }
     else if (mode == 5)
     {
         object_remove_registered(object);
-        return 0xFFFFFFFF;
+        return -1;
     }
     return 0;
 }
 
 static const OBJECT_HANDLER delayed_trail_handler = {delayed_trail_callback};
 
-static uint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
+static sint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
     PROJECTILE *projectile = (PROJECTILE *)object, *copy;
     OBJECT *parent, *weapon, *child, *target;
     VEHICLE *owner;
-    uint32 timer, words[3], grp, i;
+    uint32 timer, words[3], i;
     const MATRIX *matrix;
-    uint32 pos;
-    uint32 velocity;
-    uint32 z;
-    uint32 target_coord;
-    uint32 object_coord;
-    sint32 difference;
-    uint32 desired;
-    uint32 phase, phase_count, random, active_count, owner_kind, horizontal_x, horizontal_z;
-    sint32 delay;
-    sint32 tick;
-    sint32 dir;
-    sint32 next_dir;
+    uint32 vel;
+    sint32 horizontal_x;
+    sint32 horizontal_z;
     sint32 pitch;
-    sint32 yaw;
     sint32 correction;
     VECTOR3 relative;
     sint32 maximum;
@@ -86,9 +54,8 @@ static uint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJ
     }
     if (mode != 0)
         return 0;
-    delay = (sint16)projectile->timer[1];
     timer = projectile->timer[1];
-    if (delay != 0)
+    if (projectile->timer[1] != 0)
     {
         timer -= 1;
         projectile->timer[1] = timer;
@@ -97,210 +64,163 @@ static uint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJ
         parent = object_parent(object);
         weapon = object_parent(parent);
         owner = (VEHICLE *)object_parent(weapon);
-        child = object_create_hierarchy(object->resource, 58, &object_base_type, 8);
+        child = object_create_hierarchy(object->res, 58, &object_base_type, 8);
         matrix = object_world_matrix(object);
-        memcpy(&object->transform.sdk, matrix, sizeof(object->transform.sdk));
-        for (i = 0; i < 3; ++i)
-            words[i] = object->transform.t[i];
-        for (i = 0; i < 3; ++i)
-            object->pos.v[i] = words[i];
-        owner_kind = owner->rigid.object.id;
-        object->id = owner_kind;
-        projectile->velocity.v[0] = owner->rigid.velocity.v[0] / 128;
-        projectile->velocity.v[1] = owner->rigid.velocity.v[1] / 128;
-        projectile->velocity.v[2] = owner->rigid.velocity.v[2] / 128;
+        memcpy(&object->matrix, matrix, sizeof(object->matrix));
+        words[0] = object->matrix.t[0];
+        words[1] = object->matrix.t[1];
+        words[2] = object->matrix.t[2];
+        object->pos.x = words[0];
+        object->pos.y = words[1];
+        object->pos.z = words[2];
+        object->id = owner->rigid.object.id;
+        projectile->vel.x = owner->rigid.vel.x / 128;
+        projectile->vel.y = owner->rigid.vel.y / 128;
+        projectile->vel.z = owner->rigid.vel.z / 128;
         object_ref_set(&projectile->target, object, owner->target.object);
-        (void)object_detach(object);
-        (void)matrix_set_identity(&child->transform.sdk);
-        (void)object_prepend_child(object, child);
-        (void)object_enable_animation(object);
-        (void)object_list_add(&object_active, object);
-        if (weapon->health == 0)
-            (void)vehicle_remove_equipped_weapon(weapon);
+        object_detach(object);
+        matrix_set_identity(&child->matrix);
+        object_prepend_child(object, child);
+        object_enable_anim(object);
+        object_list_add(&object_active, object);
+        if (weapon->counter == 0)
+            vehicle_remove_equipped_weapon(weapon);
         return 0;
     }
-    pos = object->pos.x;
-    velocity = projectile->velocity.v[0];
-    object->pos.x = pos + velocity;
-    pos = object->pos.y;
-    velocity = projectile->velocity.v[1];
-    z = object->pos.z;
-    object->pos.y = pos + velocity;
-    velocity = projectile->velocity.v[2];
-    object->pos.z = z + velocity;
-    for (i = 0; i < 3; ++i)
-        words[i] = object->pos.v[i];
-    for (i = 0; i < 3; ++i)
-        object->transform.t[i] = words[i];
+    object->pos.x += projectile->vel.x;
+    object->pos.y += projectile->vel.y;
+    object->pos.z += projectile->vel.z;
+    words[0] = object->pos.x;
+    words[1] = object->pos.y;
+    words[2] = object->pos.z;
+    object->matrix.t[0] = words[0];
+    object->matrix.t[1] = words[1];
+    object->matrix.t[2] = words[2];
     timer = projectile->timer[0] + 1;
     projectile->timer[0] = timer;
     if ((timer & 3) == 0)
     {
-        child = object_create_hierarchy(resource_library[14u], 19, &projectile_type, 8);
+        child = object_create_hierarchy(res_library[14], 19, &projectile_type, 8);
         copy = (PROJECTILE *)child;
         child->kind = 4;
         child->flags = 0x4B4;
-        for (i = 0; i < 3; ++i)
-            words[i] = object->pos.v[i];
-        for (i = 0; i < 3; ++i)
-            child->pos.v[i] = words[i];
+        words[0] = object->pos.x;
+        words[1] = object->pos.y;
+        words[2] = object->pos.z;
+        child->pos.x = words[0];
+        child->pos.y = words[1];
+        child->pos.z = words[2];
         child->handler = &delayed_trail_handler;
-        tick = (sint16)projectile->timer[0];
-        child->rotation.z = tick * 96;
-        dir = object->transform.m[0][2];
-        copy->velocity.v[0] = -dir;
-        dir = object->transform.m[1][2];
-        copy->velocity.v[1] = -dir;
-        dir = object->transform.m[2][2];
-        copy->velocity.v[2] = -dir;
-        (void)object_activate(child);
+        child->rot.z = projectile->timer[0] * 96;
+        copy->vel.x = -object->matrix.m[0][2];
+        copy->vel.y = -object->matrix.m[1][2];
+        copy->vel.z = -object->matrix.m[2][2];
+        object_activate(child);
     }
-    if ((sint16)projectile->timer[0] >= 9)
+    if (projectile->timer[0] >= 9)
     {
-        velocity = projectile->velocity.v[1] + 56u;
-        projectile->velocity.v[1] = (sint32)velocity < 0 ? velocity : 0;
+        vel = projectile->vel.y + 56;
+        projectile->vel.y = (sint32)vel < 0 ? vel : 0;
     }
-    if ((sint16)projectile->timer[0] < 30)
+    if (projectile->timer[0] < 30)
     {
-        dir = object->transform.m[0][2];
-        next_dir = object->transform.m[1][2];
-        velocity = projectile->velocity.v[0];
-        projectile->velocity.v[0] = velocity + (224 * dir) / 4096;
-        dir = object->transform.m[2][2];
-        velocity = projectile->velocity.v[1];
-        projectile->velocity.v[1] = velocity + (224 * next_dir) / 4096;
-        velocity = projectile->velocity.v[2];
-        projectile->velocity.v[2] = velocity + (224 * dir) / 4096;
+        projectile->vel.x += 224 * object->matrix.m[0][2] / 4096;
+        projectile->vel.y += 224 * object->matrix.m[1][2] / 4096;
+        projectile->vel.z += 224 * object->matrix.m[2][2] / 4096;
         return 0;
     }
     target = projectile->target.object;
     if (target != NULL)
     {
-        dir = target->transform.m[0][2];
-        target_coord = target->pos.x;
-        object_coord = object->transform.t[0];
-        relative.v[0] = target_coord + ((uint32)dir << 5) - object_coord;
-        object_coord = object->transform.t[1];
-        target_coord = target->pos.y;
-        relative.v[1] = target_coord - (object_coord + 0x32000);
-        dir = target->transform.m[2][2];
-        target_coord = target->pos.z;
-        object_coord = object->transform.t[2];
-        relative.v[2] = target_coord + ((uint32)dir << 5) - object_coord;
-        matrix_inverse_rotate_long(&object->transform.sdk, relative.v, relative.v);
-        pitch = relative.v[1] < 0 ? 256 : -256;
-        yaw = relative.v[0] > 0 ? 256 : -256;
-        matrix_rotate_axes(&object->transform.sdk, pitch, yaw, 0);
+        relative.x = target->pos.x + ((uint32)target->matrix.m[0][2] << 5) - object->matrix.t[0];
+        relative.y = target->pos.y - (object->matrix.t[1] + 204800);
+        relative.z = target->pos.z + ((uint32)target->matrix.m[2][2] << 5) - object->matrix.t[2];
+        matrix_inverse_rotate_long(&object->matrix, relative.v, relative.v);
+        pitch = relative.y < 0 ? 256 : -256;
+        matrix_rotate_axes(&object->matrix, pitch, (relative.x > 0 ? 256 : -256), 0);
     }
-    phase = object->phase;
-    phase_count = game_clock.sim_tick;
-    if (((phase_count - phase) & 31) == 0)
+    if ((game_clock.sim_tick - object->phase & 31) == 0)
     {
-        n_matrix = &object->transform.sdk;
-        (void)MatrixNormal(n_matrix, n_matrix);
+        n_matrix = &object->matrix;
+        MatrixNormal(n_matrix, n_matrix);
     }
-    dir = object->transform.m[0][2];
-    desired = (11444 * dir) / 4096;
-    velocity = projectile->velocity.v[0];
-    difference = desired - velocity;
-    correction = difference / 16;
+    correction = (11444 * object->matrix.m[0][2] / 4096 - projectile->vel.x) / 16;
     if (correction < -256)
         correction = -256;
     else if (correction > 256)
         correction = 256;
-    next_dir = object->transform.m[1][2];
-    velocity = projectile->velocity.v[0];
-    projectile->velocity.v[0] = velocity + correction;
-    desired = (11444 * next_dir) / 4096;
-    velocity = projectile->velocity.v[1];
-    difference = desired - velocity;
-    correction = difference / 16;
+    projectile->vel.x += correction;
+    correction = (11444 * object->matrix.m[1][2] / 4096 - projectile->vel.y) / 16;
     if (correction < -256)
         correction = -256;
     else if (correction > 256)
         correction = 256;
-    dir = object->transform.m[2][2];
-    velocity = projectile->velocity.v[1];
-    projectile->velocity.v[1] = velocity + correction;
-    desired = (11444 * dir) / 4096;
-    velocity = projectile->velocity.v[2];
-    difference = desired - velocity;
-    correction = difference / 16;
+    projectile->vel.y += correction;
+    correction = (11444 * object->matrix.m[2][2] / 4096 - projectile->vel.z) / 16;
     if (correction < -256)
         correction = -256;
     else if (correction > 256)
         correction = 256;
-    velocity = projectile->velocity.v[2];
-    tick = (sint16)projectile->timer[0];
-    projectile->velocity.v[2] = velocity + correction;
-    if (tick < 601)
+    projectile->vel.z += correction;
+    if (projectile->timer[0] < 601)
     {
-        if (tick < 61 || target == NULL)
+        if (projectile->timer[0] < 61 || target == NULL)
             return 0;
-        horizontal_z = relative.v[2];
-        horizontal_x = relative.v[0];
-        if ((sint32)horizontal_z < 0)
+        horizontal_z = relative.z;
+        horizontal_x = relative.x;
+        if (horizontal_z < 0)
             horizontal_z = -horizontal_z;
-        if ((sint32)horizontal_x < 0)
+        if (horizontal_x < 0)
             horizontal_x = -horizontal_x;
         maximum = horizontal_z;
-        if (maximum < (sint32)horizontal_x)
+        if (maximum < horizontal_x)
             maximum = horizontal_x;
         if (maximum > 0xFFFF)
             return 0;
     }
     for (i = 0; i < 5; ++i)
     {
-        child = object_create_hierarchy(object->resource, 57, &projectile_type, 0);
+        child = object_create_hierarchy(object->res, 57, &projectile_type, 0);
         copy = (PROJECTILE *)child;
         child->kind = 7;
         child->flags = 0x01800080;
-        for (grp = 0; grp < 3; ++grp)
-            words[grp] = object->pos.v[grp];
-        for (grp = 0; grp < 3; ++grp)
-            child->pos.v[grp] = words[grp];
+        words[0] = object->pos.x;
+        words[1] = object->pos.y;
+        words[2] = object->pos.z;
+        child->pos.x = words[0];
+        child->pos.y = words[1];
+        child->pos.z = words[2];
         child->handler = &projectile_fragment_handler;
-        timer = object->health;
-        child->health = timer;
-        random = random_next();
-        copy->velocity.v[0] = ((random * 2441) >> 15) - 1220;
-        random = random_next();
-        copy->velocity.v[1] = ((random * 3051) >> 15) + 3051;
-        random = random_next();
-        copy->velocity.v[2] = ((random * 2441) >> 15) - 1220;
-        parent = projectile->owned.owner.object;
-        object_ref_set(&copy->owned.owner, child, parent);
-        (void)object_activate(child);
+        child->counter = object->counter;
+        copy->vel.x = ((random_next() * 2441) >> 15) - 1220;
+        copy->vel.y = ((random_next() * 3051) >> 15) + 3051;
+        copy->vel.z = ((random_next() * 2441) >> 15) - 1220;
+        object_ref_set(&copy->owned.owner, child, projectile->owned.owner.object);
+        object_activate(child);
     }
-    (void)effect_spawn_at(object->pos.v, 12);
-    (void)object_remove_registered(object);
-    active_count = game_flow.special_effect_count;
-    game_flow.special_effect_count = active_count - 1;
-    return 0xFFFFFFFF;
+    effect_spawn_at(object->pos.v, 12);
+    object_remove_registered(object);
+    game_flow.special_effect_count -= 1;
+    return -1;
 }
 
 static const OBJECT_HANDLER delayed_projectile_handler = {delayed_projectile_callback};
 
-static uint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
+static sint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
     VEHICLE *owner;
     PROJECTILE *projectile;
     OBJECT *target, *child, *src, *created, *detached, *node, *incoming;
-    RESOURCE *asset;
     const SOUND_BANK *table;
     VECTOR3 src_pos, dst_pos;
-    uint32 phase, rotation, flags, voice, kind;
-    uint32 count, ammo;
+    uint32 phase, voice;
+    uint32 ammo;
     sint32 distance, desired_kind;
-    static const uint8 dispatch[16] = {0, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 11, 12, 13, 14, 15};
     FUNCTION_MARKER(0x80039D14, "SLUS_005.10");
-    if (mode >= 16)
-        return 0;
-    mode = dispatch[mode];
     switch (mode)
     {
         case 0:
-            if (weapon_update_mount(weapon, event == NULL || (event->val_kind == OBJECT_EVENT_OBJECT ? event->val.object == NULL : event->val.scalar <= 0x80000000u)) == 0)
+            if (weapon_update_mount(weapon, event == NULL || (event->val_kind == OBJECT_EVENT_OBJECT ? event->val.object == NULL : event->val.scalar <= 0x80000000)) == 0)
                 return 0;
             if (event != NULL && (event->val_kind == OBJECT_EVENT_OBJECT ? event->val.object != NULL : (sint32)event->val.scalar < 0))
                 return 0;
@@ -308,20 +228,18 @@ static uint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             child = weapon->child;
             if (phase < 30)
             {
-                rotation = (uint16)child->rotation.x;
-                child->rotation.x = rotation - 17;
+                child->rot.x -= 17;
             }
             else if (phase >= 61)
             {
-                rotation = (uint16)child->rotation.x;
-                child->rotation.x = rotation + 17;
+                child->rot.x += 17;
             }
             if (event != NULL && event->val.scalar != 0)
-                (void)object_update_matrix(child);
+                object_update_matrix(child);
             phase = weapon->phase + 1;
             weapon->phase = phase;
             if ((phase & 0xFF) == 91)
-                (void)object_disable_updates(weapon);
+                object_disable_updates(weapon);
             return 0;
         case 13:
             return 6;
@@ -331,45 +249,38 @@ static uint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             {
                 voice = audio_find_voice();
                 table = audio_playback.main_bank;
-                (void)audio_start_effect(voice, table, 21);
+                audio_start_effect(voice, table, 21);
             }
             else
             {
-                child = weapon->child;
-                src = child->child;
-                asset = src->resource;
-                kind = src->template_idx;
-                created = object_create_hierarchy(asset, kind, &projectile_type, 0);
+                src = weapon->child->child;
+                created = object_create_hierarchy(src->res, src->tpl, &projectile_type, 0);
                 projectile = (PROJECTILE *)created;
                 created->id = 3;
-                created->transform = src->transform;
+                memmove(&created->matrix, &src->matrix, sizeof(created->matrix));
                 created->kind = 7;
-                created->health = 100;
+                created->counter = 100;
                 created->handler = &delayed_projectile_handler;
                 object_ref_set(&projectile->owned.owner, created, &owner->rigid.object);
                 object_ref_set(&projectile->target, created, &owner->rigid.object);
                 projectile->timer[1] = 30;
-                (void)object_enable_updates(created);
-                if (weapon->health < 4)
+                object_enable_updates(created);
+                if (weapon->counter < 4)
                 {
-                    detached = object_detach(src);
-                    (void)object_destroy_tree(detached);
+                    object_destroy_tree(object_detach(src));
                 }
-                child = weapon->child;
-                (void)object_append_child(child, created);
+                object_append_child(weapon->child, created);
                 voice = audio_find_voice();
                 table = audio_playback.main_bank;
-                (void)audio_start_voice_at_point(voice, table, 46, owner->rigid.object.transform.t);
+                audio_start_voice_at_point(voice, table, 46, owner->rigid.object.matrix.t);
                 voice = audio_find_voice();
-                asset = weapon->resource;
-                table = asset->sound_bank;
-                (void)audio_start_effect(voice, table, 0);
-                count = game_flow.special_effect_count;
-                ammo = weapon->health;
-                game_flow.special_effect_count = count + 1;
-                weapon->health = ammo - 1;
+                table = weapon->res->sound_bank;
+                audio_start_effect(voice, table, 0);
+                ammo = weapon->counter;
+                game_flow.special_effect_count += 1;
+                weapon->counter = ammo - 1;
                 weapon->phase = 0;
-                (void)object_enable_updates(weapon);
+                object_enable_updates(weapon);
             }
             return owner->rigid.object.id < 0 ? 300 : 360;
         case 12:
@@ -384,32 +295,27 @@ static uint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             return distance <= 0x3E7FFF && distance > 0x96000;
         case 15:
             incoming = event->val.object;
-            child = weapon->child;
-            node = child->child;
-            desired_kind = node->id;
+            desired_kind = weapon->child->child->id;
             if (desired_kind == 0)
                 return 0;
             desired_kind -= 1;
-            child = incoming->child;
-            node = child->child;
+            node = incoming->child->child;
             while (node->id != desired_kind)
+            {
                 node = node->next;
+            }
             detached = object_detach(node);
-            child = weapon->child;
-            (void)object_prepend_child(child, detached);
+            object_prepend_child(weapon->child, detached);
             return 0;
         case 14:
             return 0x801F;
         case 1:
-            flags = weapon->flags;
-            weapon->health = 3;
+            weapon->counter = 3;
             weapon->state = 6;
-            weapon->flags = flags | 0x4000;
-            return 0;
-        case 255:
+            weapon->flags |= 0x4000;
             return 0;
         default:
-            game_fatal("Invalid delayed weapon mode");
+            return 0;
     }
 }
 
