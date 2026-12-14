@@ -25,6 +25,16 @@ typedef struct TERRAIN_SURFACE
     uint16 alternate;
 } TERRAIN_SURFACE;
 
+/* borrowed native owners, observed only at completed logic boundaries */
+typedef struct TERRAIN_HD_SOURCE
+{
+    TERRAIN_ZONE *const *zones, *const *map;
+    const TERRAIN_SURFACE *surfaces;
+    uint32 tile_size;
+} TERRAIN_HD_SOURCE;
+
+TERRAIN_HD_SOURCE terrain_hd_source(void);
+
 enum
 {
     TERRAIN_WATER_FRAMES = 8,

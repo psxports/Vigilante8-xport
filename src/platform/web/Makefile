@@ -4,6 +4,7 @@ FULL_NAME := Vigilante 8
 APP_DEFINES := -DXPORT_NATIVE_CD=1 -DMDEC_CUSTOM=1 -DXPORT_PAD_STATE_PSYQ43 -DFIELD_RATE=60 -DWND_WIDTH=960 -DWND_HEIGHT=720 -DWND_TITLE='"Vigilante 8 (xport)"'
 APP_SOURCES := \
 	../../game.c \
+	../../hd.c \
 	../../object.c \
 	../../fixed_math.c \
 	../../audio.c \

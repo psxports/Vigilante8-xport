@@ -10,6 +10,7 @@
 #include "xport.h"
 #include "xport_trace.h"
 #include "video.h"
+#include "hd.h"
 #include "object.h"
 #include "psx_gpu.h"
 #include "skiresrt.h"
@@ -555,19 +556,102 @@ uint32 game_shell_locked_characters(void)
 static void shell_fade_to_black(void)
 {
     DR_MODE packet = {0};
-    uint32 i;
+    HD_CLOCK clock;
+    uint32 fields = 0, previous = 0, og_fields = 0, due, step;
+    uint64 field;
+    float fraction;
+    sint32 active = xport_hd != 0, reset;
     FUNCTION_MARKER(0x80015FB4, "SLUS_005.10");
+    gpu_set_raster(!active);
+    gpu_frame_begin();
     video_setup_bitmap_draw();
     SetDrawMode1(&packet, 1, 1, 0x40);
     DrawPrimNative(&packet, 8);
-    i = 0;
+    gpu_frame_end();
+    hd_clock_reset(&clock, xport_frame(), 1);
     do
     {
-        VSync(0);
-        video_draw_blended_rect(NULL, 0x101010);
-        DrawSync(2);
-        i += 16;
-    } while (i < 256);
+        xport_poll();
+        if (active != (xport_hd != 0))
+        {
+            active = xport_hd != 0;
+            gpu_set_raster(!active);
+            hd_clock_reset(&clock, xport_frame(), 1);
+            previous = fields;
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset)
+            previous = fields;
+        for (step = 0; step < due && fields < 16; ++step)
+        {
+            hd_clock_step(&clock);
+            previous = fields;
+            ++fields;
+        }
+        if (active)
+        {
+            fraction = xport_frame_fract(&field);
+            fraction = hd_clock_phase(&clock, field, fraction);
+            if (!hd_fade_present(fields == 16 ? 16 : previous + (fields - previous) * fraction))
+            {
+                XASSERT(0 && "Startup fade presentation failed");
+                return;
+            }
+        }
+        else
+        {
+            gpu_frame_begin();
+            while (og_fields < fields)
+            {
+                video_draw_blended_rect(NULL, 0x101010);
+                ++og_fields;
+            }
+            gpu_frame_end();
+            if (!gpu_present())
+            {
+                XASSERT(0 && "Startup fade presentation failed");
+                return;
+            }
+        }
+    } while (fields < 16);
+}
+
+static void shell_logo_hold(void)
+{
+    HD_CLOCK clock;
+    uint32 fields = 0, due, step;
+    sint32 active = xport_hd != 0, reset, finish = 0;
+    if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) != 0)
+        return;
+    gpu_set_raster(!active);
+    hd_clock_reset(&clock, xport_frame(), 1);
+    do
+    {
+        xport_poll();
+        if (active != (xport_hd != 0))
+        {
+            active = xport_hd != 0;
+            gpu_set_raster(!active);
+            hd_clock_reset(&clock, xport_frame(), 1);
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            ++fields;
+            input_poll();
+            if (fields == 120 || ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) != 0)
+            {
+                finish = 1;
+                break;
+            }
+        }
+        if (!(active ? hd_fade_present(0) : gpu_present()))
+        {
+            XASSERT(0 && "Startup logo hold presentation failed");
+            return;
+        }
+    } while (!finish);
 }
 
 const char *game_shell_run(void)
@@ -604,18 +688,7 @@ const char *game_shell_run(void)
         else
         {
             shell_show_logo();
-            idx = 0;
-            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) == 0)
-            {
-                do
-                {
-                    ++idx;
-                    input_poll();
-                    VSync(0);
-                    if (idx >= 120)
-                        break;
-                } while (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) == 0);
-            }
+            shell_logo_hold();
             shell_fade_to_black();
             if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
                 game_flow.phase = 3;
@@ -833,138 +906,221 @@ cleanup:
     return shell_location(character)->path;
 }
 
-static void shell_intro_clear(void)
+typedef struct SHELL_INTRO
 {
-    video_draw_solid_rect(&shell_scr_rect, 0);
+    FONT *font;
+    const uint8 *text;
+    sint32 ready;
+} SHELL_INTRO;
+
+static sint32 shell_intro_tick(void *context)
+{
+    if (hd_menu_mode() && !hd_menu_active() && !hd_menu_og_frame())
+        return 0;
+    /* the shared player presents OG after compose; HD redraws the latest completed frame */
+    return !hd_menu_active() || hd_menu_present(1);
+}
+
+static sint32 shell_intro_quote(SHELL_INTRO *intro)
+{
+    static const PSX_RECT quote_area = {0, 320, 640, 160};
+    if (!hd_menu_ui_begin())
+        return 0;
+    font_draw_aligned(intro->font, intro->text, &quote_area, 2, 0, 0);
+    if (!hd_menu_ui_end())
+        return 0;
+    intro->ready = 1;
+    return 1;
 }
 
 static sint32 shell_intro_compose(void *context, const uint8 *rgb, uint32 width, uint32 height, uint32 number)
 {
-    uint32 *pix = context;
-    uint32 i, pixel, channel, component, val;
+    SHELL_INTRO *intro = context;
     PSX_RECT rect = {96, 112, 448, 160};
-    if (width != 448 || height != 160)
+    if (width != 448 || height != 160 || !hd_menu_video(0, rgb, width * height * 3, &rect))
         return 0;
-    for (i = 0; i < 71680; i += 2)
-    {
-        val = 0;
-        for (pixel = 0; pixel < 2; ++pixel)
-        {
-            for (channel = 0; channel < 3; ++channel)
-            {
-                component = (rgb[(i + pixel) * 3 + channel] + 4) >> 3;
-                if (component > 31)
-                    component = 31;
-                val |= component << (pixel * 16 + channel * 5);
-            }
-        }
-        pix[i / 2] = val;
-    }
-    if (LoadImagePSX(&rect, pix) < 0)
+    if (!intro->ready && !shell_intro_quote(intro))
+        return 0;
+    if (!hd_menu_active() && !hd_menu_og_frame())
         return 0;
     input_poll();
     SetDispMask(1);
     return 1;
 }
 
-static void shell_intro_movie(const char *path)
+static sint32 shell_intro_finish(void *context, uint32 step)
+{
+    /* tick precedes decode, so publish the final decoded HD frame before returning */
+    return hd_menu_active() && !hd_menu_present(1) ? -1 : 0;
+}
+
+static sint32 shell_intro_movie(const char *path, SHELL_INTRO *intro)
 {
     char src[260];
-    uint32 *pix;
+    sint32 result;
     XportFmvPresentation presentation = {0};
     XportFmvPlayback playback = {0};
     if (!movie_data_path(path, src, sizeof(src)))
     {
-        return;
-    }
-    pix = malloc(143360);
-    if (pix == NULL)
-    {
-        return;
+        return 0;
     }
     presentation.controllers = 3;
     presentation.skip_buttons = PADRdown | PADstart;
-    presentation.context = pix;
+    presentation.context = intro;
+    presentation.tick = shell_intro_tick;
     presentation.compose = shell_intro_compose;
+    presentation.finish = shell_intro_finish;
     playback.presentation = &presentation;
     playback.preserve_vsync = 1;
     playback.preserve_volume = 1;
-    if (!(xport_fmv_play_configured(src, 90, 0, &playback) < 0))
+    result = xport_fmv_play_configured(src, 90, 0, &playback);
+    if (result >= 0)
         SetDispMask(1);
-    free(pix);
+    return result >= 0;
 }
 
 void shell_show_logo(void)
 {
-    FONT *object;
-    const uint8 *text;
-    static const PSX_RECT quote_area = {0, 320, 640, 160};
+    SHELL_INTRO intro = {0};
     FUNCTION_MARKER(0x0000238C, "SHELL.DLL");
+    gpu_frame_begin();
     SetDispMask(0);
     video_setup_bitmap_disp(0);
-    object = font_load_file("Shell\\Slogan.fnt", 0);
-    shell_intro_clear();
-    text = shell_quotes[((random_next() * 11) >> 15)];
-    /* Flags2 overwrite both coordinate carriers before their first use */
-    font_draw_aligned(object, text, &quote_area, 2, 0, 0);
-    shell_intro_movie("Video\\Luxoflux.str");
-    font_destroy(object);
+    if (!hd_menu_begin(NULL, 0))
+    {
+        gpu_frame_end();
+        goto failed;
+    }
+    intro.font = font_load_file("Shell\\Slogan.fnt", 0);
+    gpu_frame_end();
+    if (intro.font == NULL)
+        goto failed;
+    intro.text = shell_quotes[((random_next() * 11) >> 15)];
+    if (!hd_menu_ui_begin() || !hd_menu_ui_end())
+        goto failed;
+    if (!hd_menu_active() && !hd_menu_og_frame())
+        goto failed;
+    if (!shell_intro_movie("Video\\Luxoflux.str", &intro))
+        goto failed;
+    if (!intro.ready)
+    {
+        /* a skip before the first source frame still reveals the original quote */
+        if (!shell_intro_quote(&intro) || !(hd_menu_active() ? hd_menu_present(1) : hd_menu_og_frame()))
+            goto failed;
+    }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0 && "Startup logo presentation failed");
+cleanup:
+    hd_menu_end();
+    if (intro.font != NULL)
+        font_destroy(intro.font);
+}
+
+static sint32 shell_start_prompt_ui(FONT *font, uint32 cycle, sint32 visible)
+{
+    if (!hd_menu_ui_begin())
+        return 0;
+    if (visible)
+        font_draw_aligned(font, (const uint8 *)"PRESS START", &shell_prompt_rect, 0x4446, cycle, 0x80060000);
+    return hd_menu_ui_end();
 }
 
 uint32 shell_show_start_prompt(void)
 {
-    uint32 bitmap_bytes = 0;
-    uint8 *bitmap_data;
-    VRAM_NODE *saved_rect;
-    uint32 cycle;
-    FONT *object;
-    uint32 frames;
+    uint32 bytes = 0, elapsed = 0, result = 0, due, step;
+    uint8 *bitmap;
+    FONT *font = NULL;
+    HD_CLOCK clock;
+    sint32 dirty = 1, visible = 1, reset, finish = 0;
     FUNCTION_MARKER(0x000024BC, "SHELL.DLL");
-    bitmap_data = asset_read_file("Shell\\Legal.bs", &bitmap_bytes);
-    XASSERT(bitmap_data != NULL);
+    bitmap = asset_read_file("Shell\\Legal.bs", &bytes);
+    XASSERT(bitmap != NULL);
+    gpu_frame_begin();
     SetDispMask(0);
     video_setup_bitmap_disp(0);
-    bitmap_draw(bitmap_data, bitmap_bytes, &shell_scr_rect, &shell_scr_rect, 0);
-    SetDispMask(1);
-    free(bitmap_data);
-    saved_rect = vram_save_rect(&shell_prompt_rect);
-    for (cycle = 0; cycle < 30; ++cycle)
+    if (!hd_menu_begin(bitmap, bytes))
     {
-        object = shell_font_create(SHELL_FONT_TITLE, 1);
-        object->tint.r = 0x7C;
-        object->tint.g = 0x60;
-        object->tint.b = 0;
-        /* Flags4446 assign both coordinate carriers before use */
-        font_draw_aligned(object, (const uint8 *)"PRESS START", &shell_prompt_rect, 0x4446, cycle, 0x80060000);
-        font_destroy(object);
-        for (frames = 0; frames < 45; ++frames)
-        {
-            VSync(0);
-            input_poll();
-
-            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
-                return 1;
-        }
-        vram_blit(saved_rect, shell_prompt_rect.x, shell_prompt_rect.y);
-        for (frames = 0; frames < 15; ++frames)
-        {
-            VSync(0);
-            input_poll();
-
-            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
-                return 1;
-        }
+        gpu_frame_end();
+        goto failed;
     }
-    return 0;
+    free(bitmap);
+    bitmap = NULL;
+    font = shell_font_create(SHELL_FONT_TITLE, 1);
+    if (font == NULL)
+    {
+        gpu_frame_end();
+        goto failed;
+    }
+    font->tint.r = 124;
+    font->tint.g = 96;
+    font->tint.b = 0;
+    SetDispMask(1);
+    gpu_frame_end();
+    if (!shell_start_prompt_ui(font, 0, visible))
+        goto failed;
+    hd_clock_reset(&clock, xport_frame(), 1);
+    for (;;)
+    {
+        xport_poll();
+        if (hd_menu_mode())
+        {
+            hd_clock_reset(&clock, xport_frame(), 1);
+            dirty = 1;
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            input_poll();
+            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
+            {
+                result = finish = 1;
+                break;
+            }
+            if (++elapsed == 1800)
+            {
+                finish = 1;
+                break;
+            }
+            if (elapsed % 60 == 45 || elapsed % 60 == 0)
+            {
+                visible = elapsed % 60 == 0;
+                if (!shell_start_prompt_ui(font, elapsed / 60, visible))
+                    goto failed;
+                dirty = 1;
+            }
+        }
+        if (dirty && !hd_menu_active())
+        {
+            if (!hd_menu_og_frame())
+                goto failed;
+            dirty = 0;
+        }
+        if (!hd_menu_present(1))
+            goto failed;
+        if (finish)
+            break;
+    }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    hd_menu_end();
+    if (font != NULL)
+        font_destroy(font);
+    free(bitmap);
+    return result;
 }
 
-uint32 shell_draw_footer(uint32 count, const uint8 *const *text)
+static void shell_draw_footer_font(FONT *font, uint32 count, const uint8 *const *text)
 {
-    FUNCTION_MARKER(0x00001A30, "SHELL.DLL");
-    FONT *font;
     uint32 idx = 0, odd = 1, divisor, x;
     PSX_RECT rect;
-    font = shell_font_create(SHELL_FONT_MENU, 1);
     video_draw_solid_rect(&shell_footer_lines[0], 0x00326478);
     video_draw_solid_rect(&shell_footer_lines[1], 0);
     font->tint.r = 64;
@@ -982,31 +1138,51 @@ uint32 shell_draw_footer(uint32 count, const uint8 *const *text)
         rect.x = (sint16)x;
         font_draw_aligned(font, text[idx - 1], &rect, 10, idx, divisor);
     }
+}
+
+uint32 shell_draw_footer(uint32 count, const uint8 *const *text)
+{
+    FONT *font;
+    FUNCTION_MARKER(0x00001A30, "SHELL.DLL");
+    font = shell_font_create(SHELL_FONT_MENU, 1);
+    shell_draw_footer_font(font, count, text);
     return font_destroy(font);
+}
+
+static sint32 shell_mode_ui(FONT *font, FONT *footer, sint32 minimum, sint32 maximum, sint32 cur, OBJECT *object)
+{
+    PSX_RECT rect = {90, 296, 320, 0}, cursor = {26, 0, 64, 64};
+    sint32 index;
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_draw_footer_font(footer, minimum != 0 ? ((sint8)match_state.mode < 0 ? 3 : 4) : ((sint8)match_state.mode < 0 ? 2 : 3), minimum != 0 ? shell_footer_main : shell_footer_main_root);
+    rect.h = font->line_height + 2;
+    for (index = minimum; index <= maximum; ++index)
+    {
+        font->tint.r = index == cur ? 128 : 124;
+        font->tint.g = index == cur ? 128 : 96;
+        font->tint.b = index == cur ? 128 : 0;
+        font_draw_aligned(font, shell_menu_text.main[index].label, &rect, 0x4440, cur, minimum);
+        rect.y += rect.h;
+    }
+    cursor.y = 280 + (font->line_height + 2) * (cur - minimum);
+    hd_menu_cursor(object, &cursor);
+    return hd_menu_ui_end();
 }
 
 sint32 shell_select_mode(void)
 {
-    SCREEN_CAPTURE *spr;
-
-    uint32 center;
-    VRAM_NODE *line0;
-    VRAM_NODE *line1;
-    FONT *font;
-    OBJECT *object;
-    sint32 last = -1;
-    sint32 cur = 0;
-    sint32 minimum = 0;
-    sint32 maximum = 2;
-    sint32 idx;
-    uint32 input;
-    uint32 result;
+    FONT *font = NULL, *footer = NULL;
+    OBJECT *object = NULL;
+    sint32 cur = 0, minimum = 0, maximum = 2;
+    sint32 waiting = 1, ui_dirty = 0, native_dirty = 1, clock_reset, finish = 0;
+    uint32 input, due, step;
+    uint64 epoch = 0, field;
+    float fraction;
+    HD_CLOCK clock;
     SHELL_MENU_ACTION action;
-    sint32 network_mode;
     MATRIX matrix;
-    PSX_RECT rect = {90, 296, 320, 124}, cursor = {26, 0, 64, 64};
     FUNCTION_MARKER(0x0000266C, "SHELL.DLL");
-    center = 442 - ((uint32)shell_session.fonts[SHELL_FONT_MENU].glyph_height >> 1);
     transition_stop(0);
     SetDispMask(0);
     video_setup_bitmap_disp(0);
@@ -1018,135 +1194,138 @@ sint32 shell_select_mode(void)
     lighting_set(1, shell_scene.key_light.v, 0xFFFFFF);
     camera_set(&matrix, 512);
     model_draw_prepare();
-    bitmap_draw(shell_session.background, shell_session.background_bytes, &shell_scr_rect, &shell_scr_rect, 0);
-    line0 = vram_save_region(0, center, 640, shell_session.fonts[SHELL_FONT_MENU].glyph_height);
-    line1 = vram_save_rect(&rect);
-    /* the shell session starts this track once before its menu loop */
-    /* (void)audio_play_music(0); */
+    if (!hd_menu_begin(shell_session.background, shell_session.background_bytes))
+        goto failed;
     font = shell_font_create(SHELL_FONT_TITLE, 1);
+    footer = shell_font_create(SHELL_FONT_MENU, 1);
     object = object_create_hierarchy(shell_session.cursor_model, 0, &object_base_type, 0);
+    if (font == NULL || footer == NULL || object == NULL)
+        goto failed;
     memset(object->pos.v, 0, sizeof(object->pos.v));
     object_update_matrix(object);
     object_update_extent(object);
+    if (!hd_object_capture(object, ++epoch, 1) || !shell_mode_ui(font, footer, minimum, maximum, cur, object))
+        goto failed;
+    SetDispMask(1);
+    hd_clock_reset(&clock, xport_frame(), 1);
     for (;;)
     {
-        video_setup_bitmap_draw();
-        VSync(0);
-        if (last != minimum)
+        xport_poll();
+        if (hd_menu_mode())
         {
-            vram_blit(line0, 0, center);
-            last = minimum;
-            if (minimum != 0)
-                shell_draw_footer((sint8)match_state.mode < 0 ? 3 : 4, shell_footer_main);
-            else
-                shell_draw_footer((sint8)match_state.mode < 0 ? 2 : 3, shell_footer_main_root);
-            vram_blit(line1, 90, 296);
+            hd_clock_reset(&clock, xport_frame(), 1);
+            if (!hd_object_capture(object, ++epoch, 1))
+                goto failed;
+            native_dirty = 1;
         }
-        rect.y = 296;
-        rect.h = font->line_height + 2;
-        for (idx = minimum; idx <= maximum; ++idx)
+        due = hd_clock_due(&clock, xport_frame(), &clock_reset);
+        if (clock_reset && !hd_object_capture(object, ++epoch, 1))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            if (idx == cur)
+            hd_clock_step(&clock);
+            if (waiting)
             {
-                font->tint.r = 128;
-                font->tint.g = 128;
-                font->tint.b = 128;
+                /* preserve the original outer menu field without a blocking VSync */
+                waiting = 0;
+                if (ui_dirty)
+                {
+                    if (!shell_mode_ui(font, footer, minimum, maximum, cur, object))
+                        goto failed;
+                    ui_dirty = 0;
+                }
+                if (!hd_object_capture(object, ++epoch, 0))
+                    goto failed;
+                native_dirty = 1;
+                continue;
             }
-            else
-            {
-                font->tint.r = 124;
-                font->tint.g = 96;
-                font->tint.b = 0;
-            }
-            font_draw_aligned(font, shell_menu_text.main[idx].label, &rect, 0x4440, cur, minimum);
-            rect.y += rect.h;
-        }
-        SetDispMask(1);
-        cursor.y = 280 + (font->line_height + 2) * (cur - minimum);
-        spr = scr_capture_create(&cursor, 32, 32, 0xFFFFFFFF);
-        for (;;)
-        {
-            video_swap_buffer();
             object->rot.y += 64;
             object_update_matrix(object);
-            scr_capture_draw(spr, 0);
-            render_object(object);
-            DrawOTag(video_state.ordering + 4095);
-            VSync(0);
-            DrawSync(0);
-            scr_capture_restore(spr);
+            if (!hd_object_capture(object, ++epoch, 0))
+                goto failed;
+            native_dirty = 1;
             random_next();
             input_poll();
             input = input_buttons.pad[0] | input_buttons.pad[1];
-            if ((input & 0x00200000) != 0)
+            if ((input & 0x00200000) != 0 && (sint8)match_state.mode >= 0)
             {
-                network_mode = (sint8)match_state.mode;
-                if (network_mode >= 0)
-                {
-                    scr_capture_destroy(spr, network_mode);
-                    cur = -1;
-                    result = audio_start_effect(1, shell_session.sound_bank, 8);
-                    goto cleanup;
-                }
-            }
-            if ((input & 0x58500000) != 0)
+                cur = -1;
+                audio_start_effect(1, shell_session.sound_bank, 8);
+                finish = 1;
                 break;
+            }
+            if ((input & 0x58500000) == 0)
+                continue;
+            audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 8 : 0);
+            if ((input & 0x10000000) != 0 && minimum < cur)
+                --cur;
+            if ((input & 0x40000000) != 0 && cur < maximum)
+                ++cur;
+            if (minimum != 0 && (input & 0x00100000) != 0)
+            {
+                cur = minimum = 0;
+                maximum = 2;
+            }
+            waiting = ui_dirty = 1;
+            if ((input & 0x08400000) == 0 || cur >= 7)
+                continue;
+            action = shell_menu_text.main[cur].action;
+            if (action == SHELL_MENU_SINGLE_PAGE)
+            {
+                minimum = cur = 3;
+                maximum = 4;
+                continue;
+            }
+            if (action == SHELL_MENU_MULTI_PAGE)
+            {
+                minimum = cur = 5;
+                maximum = 6;
+                continue;
+            }
+            if (action == SHELL_MENU_OPTIONS)
+                cur = SHELL_MENU_OPTIONS;
+            else if (action == SHELL_MENU_QUEST)
+                cur = SHELL_MENU_QUEST;
+            else if (action == SHELL_MENU_ARCADE)
+                cur = SHELL_MENU_ARCADE;
+            else if (action == SHELL_MENU_VERSUS)
+                cur = SHELL_MENU_VERSUS;
+            else if (action == SHELL_MENU_COOPERATIVE)
+                cur = SHELL_MENU_COOPERATIVE;
+            else
+                goto failed;
+            finish = 1;
+            break;
         }
-        scr_capture_draw(spr, 0);
-        result = scr_capture_restore(spr);
-        scr_capture_destroy(spr, DrawSync(0));
-        audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 8 : 0);
-        if ((input & 0x10000000) != 0 && minimum < cur)
-            --cur;
-        if ((input & 0x40000000) != 0 && cur < maximum)
-            ++cur;
-        if (minimum != 0 && (input & 0x00100000) != 0)
+        if (native_dirty && !hd_menu_active())
         {
-            cur = 0;
-            minimum = 0;
-            maximum = 2;
+            if (!hd_menu_og_frame())
+                goto failed;
+            native_dirty = 0;
         }
-        if ((input & 0x08400000) == 0 || cur >= 7)
-            continue;
-        action = shell_menu_text.main[cur].action;
-        if (action == SHELL_MENU_SINGLE_PAGE)
-        {
-            minimum = 3;
-            cur = 3;
-            maximum = 4;
-            continue;
-        }
-        if (action == SHELL_MENU_MULTI_PAGE)
-        {
-            minimum = 5;
-            cur = 5;
-            maximum = 6;
-            continue;
-        }
-        if (action == SHELL_MENU_OPTIONS)
-            cur = SHELL_MENU_OPTIONS;
-        else if (action == SHELL_MENU_QUEST)
-            cur = SHELL_MENU_QUEST;
-        else if (action == SHELL_MENU_ARCADE)
-            cur = SHELL_MENU_ARCADE;
-        else if (action == SHELL_MENU_VERSUS)
-            cur = SHELL_MENU_VERSUS;
-        else if (action == SHELL_MENU_COOPERATIVE)
-            cur = SHELL_MENU_COOPERATIVE;
-        else
-        {
-            XASSERT(0);
-        }
-        break;
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            goto failed;
+        if (finish)
+            break;
     }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+    cur = -1;
 cleanup:
-    object_destroy_tree(object);
+    hd_menu_end();
+    if (object != NULL)
+        object_destroy_tree(object);
     res_clear_materials(shell_session.cursor_model);
-    vram_release(line1, font_destroy(font));
+    if (footer != NULL)
+        font_destroy(footer);
+    if (font != NULL)
+        font_destroy(font);
     return cur;
 }
-
-static void shell_draw_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded, uint32 count, const PSX_RECT *rects);
 
 uint32 shell_clear_scr(void)
 {
@@ -1226,97 +1405,163 @@ static void set_model_pos(sint32 *dst, const VECTOR *src)
     dst[2] = c;
 }
 
+typedef struct SHELL_CAR_UI
+{
+    FONT *title, *footer, *name;
+    SPRITE_PACKET statistics, empty, filled;
+    TEXTURE statistics_texture, empty_texture, filled_texture;
+} SHELL_CAR_UI;
+
+static void shell_car_ui_draw(SHELL_CAR_UI *ui, uint32 entry, const sint32 bars[3], sint32 opponents)
+{
+    const SHELL_CHARACTER_INFO *info = &shell_characters[entry];
+    uint32 index;
+    DrawPrimNative(&ui->statistics, sizeof(ui->statistics));
+    ui->title->tint.r = 124;
+    ui->title->tint.g = 96;
+    ui->title->tint.b = 0;
+    font_draw_aligned(ui->title, opponents ? shell_menu_text.enemy_title : shell_menu_text.player_title, &shell_selection_layout.character_title, 10, 0, 0);
+    shell_draw_footer_font(ui->footer, 4, opponents ? shell_footer_opponents : shell_footer_characters);
+    ui->name->tint.r = 128;
+    ui->name->tint.g = 128;
+    ui->name->tint.b = 128;
+    font_draw_aligned(ui->name, info->vehicle_name, &shell_selection_layout.character_name, 2, 0, 0);
+    if (!opponents)
+        font_draw_aligned(ui->name, info->name, &shell_selection_layout.character_status, 2, 0, 0);
+    ui->name->tint.r = 124;
+    ui->name->tint.g = 99;
+    ui->name->tint.b = 22;
+    font_draw_aligned(ui->name, pad_text_glyph_87, &shell_selection_layout.character_name, 0, 0, 0);
+    font_draw_aligned(ui->name, pad_text_glyph_88, &shell_selection_layout.character_name, 1, 0, 0);
+    for (index = 0; index < VEHICLE_DISP_STAT_COUNT; ++index)
+    {
+        shell_draw_stat_bar(408, 106 + 28 * index, 98, bars[index] / 2 * 5, &ui->empty, &ui->filled);
+    }
+}
+
+static sint32 shell_car_ui(SHELL_CAR_UI *ui, uint32 entry, const sint32 bars[3])
+{
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_car_ui_draw(ui, entry, bars, 0);
+    return hd_menu_ui_end();
+}
+
+typedef sint32 (*SHELL_OPPONENT_UI_DRAW)(void *context, uint32 count, uint32 pos, const PSX_RECT *rects);
+
+static void shell_select_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded, uint32 count, const PSX_RECT *rects, uint32 first, SHELL_OPPONENT_UI_DRAW draw_ui, void *context);
+
+typedef struct SHELL_CAR_OPPONENT_UI
+{
+    SHELL_CAR_UI *ui;
+    const sint32 *bars;
+    uint32 entry;
+} SHELL_CAR_OPPONENT_UI;
+
+static sint32 shell_car_opponents_ui(void *context, uint32 count, uint32 pos, const PSX_RECT *rects)
+{
+    SHELL_CAR_OPPONENT_UI *state = context;
+    FONT *font = state->ui->name;
+    uint32 index;
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_car_ui_draw(state->ui, state->entry, state->bars, 1);
+    for (index = 0; index < count; ++index)
+    {
+        PSX_RECT label = shell_selection_layout.opponent_label_default;
+        label.y = rects[index].y + rects[index].h;
+        font->tint.r = font->tint.g = font->tint.b = 128;
+        font_draw_aligned(font, shell_menu_text.opponent[(uint32)(sint8)match_state.opponent_flags[index]], &label, 10, 0, 0);
+        if (pos / 2 != index)
+            continue;
+        font->tint.r = 124;
+        font->tint.g = 95;
+        font->tint.b = 22;
+        if ((pos & 1) == 0)
+            label = rects[index];
+        font_draw_aligned(font, pad_text_glyph_87, &label, 8, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_88, &label, 9, 0, 0);
+    }
+    return hd_menu_ui_end();
+}
+
+static sint32 shell_car_layers(const SHELL_IMAGE_TABLE *res, uint32 entry)
+{
+    const SHELL_CHARACTER_INFO *info = &shell_characters[entry];
+    uint32 image = entry == 12 ? 18 : entry < 6 ? 17 : 16;
+    if (!hd_menu_layer(0, res->image[image].data, res->image[image].bytes, &shell_selection_layout.character_preview))
+        return 0;
+    if (info->badge_idx != 255)
+    {
+        const SHELL_IMAGE_SOURCE *badge = &res->image[info->badge_idx];
+        uint16 dimensions[2];
+        PSX_RECT rectangle;
+        if (badge->bytes < 16)
+            return 0;
+        memcpy(dimensions, badge->data, sizeof(dimensions));
+        rectangle = (PSX_RECT){info->badge_x, info->badge_y, dimensions[0], dimensions[1]};
+        return hd_menu_layer(1, badge->data + 4, badge->bytes - 4, &rectangle);
+    }
+    return hd_menu_layer(1, NULL, 0, NULL);
+}
+
+static uint32 shell_car_next_entry(uint32 entry, uint32 input, uint32 excluded)
+{
+    do
+    {
+        entry = (entry + (input >> 29 & 1) + ((input & 0x80000000) != 0 ? 12 : 13)) % 13;
+    } while ((excluded & 1u << (entry & 31)) != 0);
+    return entry;
+}
+
 uint32 shell_select_car(uint32 excluded, uint32 confirm)
 {
-    SCREEN_CAPTURE *heading;
     SHELL_IMAGE_TABLE res;
-    uint32 entry = 0;
-    FONT *font;
+    SHELL_CAR_UI ui = {0};
+    uint32 entry = 0, input, index, due, step, shown_entry;
+    uint64 epoch = 0, field;
+    HD_CLOCK clock;
     VEHICLE *vehicle;
     OBJECT *model;
-    MODEL *ground;
     const OBJECT_HANDLER *callback;
-    FONT *overlay;
-    uint32 input, idx, val, result;
-    const SHELL_CHARACTER_INFO *info;
-    SPRITE_PACKET packet_a, packet_b;
-    TEXTURE tex_a, tex_b;
     sint32 bars[3] = {0, 0, 0};
+    sint32 reset, native_dirty, opponents_back;
+    float fraction;
     MATRIX matrix;
     FUNCTION_MARKER(0x00004D24, "SHELL.DLL");
     shell_image_table_load(&res, "Shell\\CharSel1.tbl", 20);
     shell_load_vehicle_models();
     transition_stop(0);
+    gpu_frame_begin();
     SetDispMask(0);
     video_setup_bitmap_disp(0);
-    video_draw_solid_rect(&shell_scr_rect, 0);
-    shell_image_spr(&packet_a, &res.image[13], &tex_a, 374, 100);
-    DrawPrimNative(&packet_a, sizeof(packet_a));
-    tex_release(&tex_a);
-    shell_image_spr(&packet_a, &res.image[14], &tex_a, 0, 0);
-    shell_image_spr(&packet_b, &res.image[15], &tex_b, entry, 0);
+    shell_image_spr(&ui.statistics, &res.image[13], &ui.statistics_texture, 374, 100);
+    shell_image_spr(&ui.empty, &res.image[14], &ui.empty_texture, 0, 0);
+    shell_image_spr(&ui.filled, &res.image[15], &ui.filled_texture, 0, 0);
     fallback_tex.page = 256;
+    ui.title = shell_font_create(SHELL_FONT_TITLE, 1);
+    ui.footer = shell_font_create(SHELL_FONT_MENU, 1);
+    ui.name = shell_font_create(SHELL_FONT_MENU, 1);
+    gpu_frame_end();
+    if (ui.title == NULL || ui.footer == NULL || ui.name == NULL || !hd_menu_begin(NULL, 0))
+        XASSERT(0);
 restart:
-    video_setup_bitmap_draw();
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 124;
-    font->tint.g = 96;
-    font->tint.b = 0;
-    video_draw_solid_rect(&shell_selection_layout.character_title, 0);
-    font_draw_aligned(font, shell_menu_text.player_title, &shell_selection_layout.character_title, 10, 0, 0);
-    font_destroy(font);
-    shell_draw_footer(4, shell_footer_characters);
     lighting_clear_color();
     lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
     matrix_set_identity(&matrix);
-    matrix.t[0] = shell_scene.selection_camera.vx;
-    matrix.t[1] = shell_scene.selection_camera.vy;
-    matrix.t[2] = shell_scene.selection_camera.vz;
+    set_model_pos(matrix.t, &shell_scene.selection_camera);
     camera_set(&matrix, 512);
     model_draw_prepare();
 select_entry:
+    hd_menu_layer(2, NULL, 0, NULL);
     res_clear_materials(res_library[13]);
-    heading = scr_capture_create(&shell_selection_layout.character_preview, 184, 0xFFFFFFEC, 0);
-    scr_capture_draw(heading, 0);
-    idx = entry == 12 ? 72 : ((sint32)entry < 6 ? 68 : 64);
-    bitmap_draw(res.image[idx / 4].data, res.image[idx / 4].bytes, &heading->saved->area, &heading->saved->area, 0);
-    shell_draw_footer(4, shell_footer_characters);
-    info = &shell_characters[entry];
-    {
-        uint32 item = info->badge_idx;
-        if (item != 255)
-        {
-            VRAM_NODE *dst = heading->saved;
-            uint32 dx = info->badge_x, dy = info->badge_y;
-            const SHELL_IMAGE_SOURCE *badge_image = &res.image[item];
-            uint32 rect_x = ((sint16)(uint16)dst->area.x);
-            uint32 rect_y = ((sint16)(uint16)dst->area.y);
-            bitmap_draw_img(badge_image->data, badge_image->bytes, rect_x + dx, rect_y + dy, NULL, 0);
-        }
-    }
-    DrawSync(0);
-    VSync(0);
-    scr_capture_destroy(heading, scr_capture_restore(heading));
-    heading = scr_capture_create(&shell_selection_layout.character_confirm_preview, 184, 0xFFFFFFEC, 0);
-    overlay = shell_font_create(SHELL_FONT_MENU, 1);
-    video_setup_bitmap_draw();
-    video_draw_solid_rect(&shell_selection_layout.character_name, 0);
-    overlay->tint.r = 128;
-    overlay->tint.g = 128;
-    overlay->tint.b = 128;
-    font_draw_aligned(overlay, info->vehicle_name, &shell_selection_layout.character_name, 2, 0, 0);
-    font_draw_aligned(overlay, info->name, &shell_selection_layout.character_status, 2, 0, 0);
-    overlay->tint.r = 124;
-    overlay->tint.g = 99;
-    overlay->tint.b = 22;
-    font_draw_aligned(overlay, pad_text_glyph_87, &shell_selection_layout.character_name, 0, 0, 0);
-    font_draw_aligned(overlay, pad_text_glyph_88, &shell_selection_layout.character_name, 1, 0, 0);
+    if (!shell_car_layers(&res, entry))
+        XASSERT(0);
     vehicle = vehicle_create_from_variant(entry & 65535);
-    if ((sint32)entry < 12)
+    if (entry < 12)
     {
         vehicle->rigid.object.flags |= 8;
-        ground = model_create_from_table(res_library[13], 11);
-        object_create_ground_model(&vehicle->rigid.object, ground);
+        object_create_ground_model(&vehicle->rigid.object, model_create_from_table(res_library[13], 11));
     }
     set_model_pos(vehicle->rigid.object.pos.v, &shell_scene.vehicle_origin);
     object_update_matrix(&vehicle->rigid.object);
@@ -1328,83 +1573,107 @@ select_entry:
     object_update_extent(model);
     object_update_matrix(model);
     audio_play_effect(1, shell_session.sound_bank, 4);
-frame:
-    video_swap_buffer();
-    RotMatrixY(16, &vehicle->rigid.object.matrix);
-    callback = vehicle->rigid.object.handler;
-    if (callback != NULL)
-        object_event(callback, &vehicle->rigid.object, 0, NULL);
-    if ((vehicle->rigid.object.flags & 0x01100000) == 0x00100000)
-    {
-        audio_play_effect(1, shell_session.sound_bank, ((uint32)vehicle->rigid.mass <= 5120 ? 3 : ((uint32)vehicle->rigid.mass <= 8192 ? 1 : 2)));
-        vehicle->rigid.object.flags |= 0x01000000;
-    }
-    vehicle->rigid.object.matrix.t[2] = 0x04000000;
-    vehicle->rigid.object.matrix.t[0] = 0x04000000;
-    video_setup_bitmap_draw();
-    for (idx = 0; idx < VEHICLE_DISP_STAT_COUNT; ++idx)
-    {
-        sint32 delta = (vehicle_tuning[entry].disp_stats[idx] << 1) - (uint32)bars[idx];
-        sint32 next = bars[idx] + (uint32)(delta < -1 ? -1 : (delta > 1 ? 1 : delta));
-        uint32 half = next / 2;
-        bars[idx] = next;
-        shell_draw_stat_bar(408, 106 + 28 * idx, 98, half * 5, &packet_a, &packet_b);
-    }
-    scr_capture_draw(heading, 0);
-    render_object(&vehicle->rigid.object);
-    render_object(model);
-    DrawOTag(video_state.ordering + 4095);
-    VSync(0);
-    DrawSync(0);
-    result = scr_capture_restore(heading);
-    input_poll();
+    if (!hd_menu_preview(0, &vehicle->rigid.object, &shell_selection_layout.character_confirm_preview, 184, -20) || !hd_menu_preview(1, model, &shell_selection_layout.character_confirm_preview, 184, -20) || !hd_menu_preview_underlay(1, 0) || (hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(&vehicle->rigid.object, ++epoch, 1) || !hd_object_capture(model, epoch, 1) || !shell_car_ui(&ui, entry, bars))
+        XASSERT(0);
     SetDispMask(1);
-    input = input_buttons.pad[0];
-    if ((input & 0xA8D00000) == 0)
-        goto frame;
+    native_dirty = 1;
+    input = 0;
+    hd_clock_reset(&clock, xport_frame(), 1);
+    for (;;)
+    {
+        xport_poll();
+        if (hd_menu_mode())
+        {
+            hd_clock_reset(&clock, xport_frame(), 1);
+            if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(&vehicle->rigid.object, ++epoch, 1) || !hd_object_capture(model, epoch, 1))
+                XASSERT(0);
+            native_dirty = 1;
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset && (!hd_object_capture(&vehicle->rigid.object, ++epoch, 1) || !hd_object_capture(model, epoch, 1)))
+            XASSERT(0);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            RotMatrixY(16, &vehicle->rigid.object.matrix);
+            callback = vehicle->rigid.object.handler;
+            if (callback != NULL)
+                object_event(callback, &vehicle->rigid.object, 0, NULL);
+            if ((vehicle->rigid.object.flags & 0x01100000) == 0x00100000)
+            {
+                audio_play_effect(1, shell_session.sound_bank, vehicle->rigid.mass <= 5120 ? 3 : vehicle->rigid.mass <= 8192 ? 1 : 2);
+                vehicle->rigid.object.flags |= 0x01000000;
+            }
+            vehicle->rigid.object.matrix.t[2] = 0x04000000;
+            vehicle->rigid.object.matrix.t[0] = 0x04000000;
+            for (index = 0; index < VEHICLE_DISP_STAT_COUNT; ++index)
+            {
+                sint32 delta = (vehicle_tuning[entry].disp_stats[index] << 1) - bars[index];
+                bars[index] += delta < -1 ? -1 : delta > 1 ? 1 : delta;
+            }
+            if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(&vehicle->rigid.object, ++epoch, 0) || !hd_object_capture(model, epoch, 0))
+                XASSERT(0);
+            input_poll();
+            input = input_buttons.pad[0];
+            native_dirty = 1;
+            if ((input & 0xA8D00000) != 0)
+                break;
+        }
+        if (native_dirty)
+        {
+            if (!shell_car_ui(&ui, entry, bars))
+                XASSERT(0);
+            if (!hd_menu_active() && !hd_menu_og_frame())
+                XASSERT(0);
+            native_dirty = 0;
+        }
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            XASSERT(0);
+        if ((input & 0xA8D00000) != 0)
+            break;
+    }
     if (confirm != 0 && (input & 0x08400000) != 0)
     {
         vehicle->rigid.object.pos.x = 0x04000000;
-        vehicle->rigid.object.pos.y = 0x002FF800 - (uint32)vehicle->ground_offset;
+        vehicle->rigid.object.pos.y = 0x002FF800 - vehicle->ground_offset;
         vehicle->rigid.object.pos.z = 0x04000000;
         vehicle->rigid.object.rot.y = 1251;
         object_update_matrix(&vehicle->rigid.object);
-        video_swap_buffer();
-        scr_capture_draw(heading, 0);
-        render_object(&vehicle->rigid.object);
-        render_object(model);
-        DrawOTag(video_state.ordering + 4095);
-        DrawSync(0);
-        result = scr_capture_restore(heading);
+        if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(&vehicle->rigid.object, ++epoch, 1) || (!hd_menu_active() && !hd_menu_og_frame()) || !hd_menu_present(1))
+            XASSERT(0);
     }
+    shown_entry = entry;
+    entry = shell_car_next_entry(entry, input, excluded);
+    opponents_back = 0;
+    if ((input & 0x08D00000) != 0)
+    {
+        audio_start_effect(2, shell_session.sound_bank, (input & 0x08400000) != 0 ? shell_characters[entry].confirmation_sound : 0);
+        if (confirm != 0 && (input & 0x08400000) != 0)
+        {
+            SHELL_CAR_OPPONENT_UI state = {&ui, bars, shown_entry};
+            shell_select_opponents(&res.image[19], 1u << entry, SHELL_SINGLE_OPPONENT_COUNT, shell_single_opponent_rects, 2, shell_car_opponents_ui, &state);
+            opponents_back = (input_buttons.pad[0] & 0x00100000) != 0;
+        }
+        else if (!hd_menu_transition_source())
+            XASSERT(0);
+    }
+    hd_menu_preview(0, NULL, &shell_selection_layout.character_confirm_preview, 184, -20);
+    hd_menu_preview(1, NULL, &shell_selection_layout.character_confirm_preview, 184, -20);
     object_destroy_tree(model);
     res_clear_materials(vehicle->rigid.object.res);
     object_destroy(&vehicle->rigid.object);
-    scr_capture_destroy(heading, font_destroy(overlay));
-    input = input_buttons.pad[0];
-    do
-    {
-        entry = (entry + (input >> 29 & 1) + ((input & 0x80000000) != 0 ? 12 : 13)) % 13;
-    } while ((excluded & 1u << (entry & 31)) != 0);
-    input = input_buttons.pad[0];
     if ((input & 0x08D00000) == 0)
         goto select_entry;
-    audio_start_effect(2, shell_session.sound_bank, ((input & 0x08400000) != 0 ? shell_characters[entry].confirmation_sound : 0));
-    if (confirm != 0 && (input_buttons.pad[0] & 0x08400000) != 0)
-    {
-        video_setup_bitmap_draw();
-        font = shell_font_create(SHELL_FONT_TITLE, 1);
-        font->tint.r = 124;
-        font->tint.g = 96;
-        font->tint.b = 0;
-        video_draw_solid_rect(&shell_selection_layout.character_title, 0);
-        font_draw_aligned(font, shell_menu_text.enemy_title, &shell_selection_layout.character_title, 10, 0, 0);
-        font_destroy(font);
-        val = 19;
-        shell_draw_opponents(&res.image[val], 1u << entry, SHELL_SINGLE_OPPONENT_COUNT, shell_single_opponent_rects);
-        if ((input_buttons.pad[0] & 0x00100000) != 0)
-            goto restart;
-    }
+    if (opponents_back)
+        goto restart;
+    hd_menu_end();
+    font_destroy(ui.title);
+    font_destroy(ui.footer);
+    font_destroy(ui.name);
+    tex_release(&ui.statistics_texture);
+    tex_release(&ui.empty_texture);
+    tex_release(&ui.filled_texture);
     shell_image_table_release(&res);
     shell_free_vehicle_models();
     video_select_buffer(video_state.ot_buffer_idx);
@@ -1428,27 +1697,43 @@ static VEHICLE *shell_create_opponent_preview(uint32 slot)
     return object;
 }
 
-static void shell_draw_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded, uint32 count, const PSX_RECT *rects)
+static sint32 shell_opponents_bind(VEHICLE *const objects[4], uint32 first, uint32 count, const PSX_RECT *rects)
 {
-    PSX_RECT label_area = shell_selection_layout.opponent_label_default;
-    SCREEN_CAPTURE *preview;
-    uint32 idx, scan, candidate;
-    FONT *font;
-    VEHICLE *object;
-    uint32 val;
-    const SOUND_BANK *bank;
-    VRAM_NODE *captures[4];
-    uint32 pos = 0;
-    uint32 slot;
-    const PSX_RECT *row;
-    const uint8 *label;
-    const OBJECT_HANDLER *callback;
-    uint32 input;
-    sint32 dir, changed;
+    uint32 index;
+    for (index = 0; index < count; ++index)
+    {
+        OBJECT *root = (sint8)match_state.opponent_flags[index] != 0 ? &objects[index]->rigid.object : NULL;
+        if (!hd_menu_preview(first + index, root, &rects[index], 112, -13))
+            return 0;
+    }
+    return 1;
+}
+
+static sint32 shell_opponents_capture(VEHICLE *const objects[4], uint32 count, uint64 epoch, sint32 reset)
+{
+    uint32 index;
+    for (index = 0; index < count; ++index)
+    {
+        if (!hd_object_capture(&objects[index]->rigid.object, epoch, reset))
+            return 0;
+    }
+    return 1;
+}
+
+static void shell_select_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded, uint32 count, const PSX_RECT *rects, uint32 first, SHELL_OPPONENT_UI_DRAW draw_ui, void *context)
+{
+    VEHICLE *objects[4] = {0};
+    uint8 touched[12] = {0};
+    uint32 idx, scan, candidate, pos = 0, slot = 0, input = 0, due, step;
+    uint16 dimensions[2];
+    HD_CLOCK clock;
+    uint64 epoch = 0, field;
     MATRIX matrix;
-    VECTOR translation;
-    FUNCTION_MARKER(0x000042D4, "SHELL.DLL");
-    XASSERT(count > 0 && count <= 4);
+    PSX_RECT background;
+    sint32 dir, changed, reset, dirty, outer_end;
+    float fraction;
+    const OBJECT_HANDLER *callback;
+    XASSERT(count > 0 && count <= 4 && first + count <= 8 && draw_ui != NULL);
     for (idx = 0; idx < 6; ++idx)
     {
         match_state.opponent_flags[idx] = (uint8)(idx < count);
@@ -1473,96 +1758,65 @@ static void shell_draw_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded,
     }
     if ((match_state.cheats & 32) != 0)
         excluded = 0;
-    bitmap_draw_img(res->data, res->bytes, 0, 0, NULL, 0);
-    shell_draw_footer(4, shell_footer_opponents);
-    model_draw_prepare();
+    XASSERT(res->data != NULL && res->bytes >= 16);
+    memcpy(dimensions, res->data, sizeof(dimensions));
+    background = (PSX_RECT){0, 0, dimensions[0], dimensions[1]};
+    if (!hd_menu_layer(2, res->data + 4, res->bytes - 4, &background))
+        XASSERT(0);
     matrix_set_identity(&matrix);
-    translation.vx = shell_scene.selection_camera.vx;
-    translation.vy = shell_scene.selection_camera.vy;
-    translation.vz = shell_scene.selection_camera.vz;
-    TransMatrix(&matrix, &translation);
-    preview = scr_capture_create(rects, 112, 0xFFFFFFF3, 0xFFFFFFFF);
-    font = shell_font_create(SHELL_FONT_MENU, 1);
-    scr_capture_destroy(preview, 0);
-    font->tint.r = 128;
-    font->tint.g = 128;
-    font->tint.b = 128;
+    set_model_pos(matrix.t, &shell_scene.selection_camera);
+    camera_set(&matrix, 256);
+    model_draw_prepare();
     for (idx = 0; idx < count; ++idx)
     {
-        row = &rects[idx];
-        label_area.y = ((uint16)(row->y + row->h));
-        preview = scr_capture_create(row, 112, 0xFFFFFFF3, 0xFFFFFFFF);
-        captures[idx] = vram_save_rect(&label_area);
-        video_setup_bitmap_draw();
-        label = shell_menu_text.opponent[(uint32)((sint8)match_state.opponent_flags[idx])];
-        font_draw_aligned(font, label, &label_area, 10, 0, 0);
-        object = shell_create_opponent_preview(idx);
-        camera_set(&matrix, 256);
-        scr_capture_draw(preview, 0);
-        video_swap_buffer();
-        render_object(&object->rigid.object);
-        DrawOTag(video_state.ordering + 4095);
-        DrawSync(0);
-        val = scr_capture_restore(preview);
-        scr_capture_destroy(preview, val);
-        res_clear_materials(object->rigid.object.res);
-        object_destroy(&object->rigid.object);
+        objects[idx] = shell_create_opponent_preview(idx);
+        touched[(uint8)match_state.cars[2 + idx]] = 1;
     }
-    do
+    if (!shell_opponents_bind(objects, first, count, rects) || (hd_menu_active() && !hd_menu_prepare_native()) || !shell_opponents_capture(objects, count, ++epoch, 1))
+        XASSERT(0);
+    dirty = 1;
+activate:
+    slot = pos / 2;
+    hd_menu_preview(first + slot, NULL, &rects[slot], 112, -13);
+    object_destroy(&objects[slot]->rigid.object);
+    objects[slot] = shell_create_opponent_preview(slot);
+    touched[(uint8)match_state.cars[2 + slot]] = 1;
+    if (!shell_opponents_bind(objects, first, count, rects) || (hd_menu_active() && !hd_menu_prepare_native()) || !shell_opponents_capture(objects, count, ++epoch, 1))
+        XASSERT(0);
+    hd_clock_reset(&clock, xport_frame(), 1);
+    dirty = 1;
+    for (;;)
     {
-        slot = pos / 2;
-        row = &rects[slot];
-        label_area.y = ((uint16)(row->y + row->h));
-        video_swap_buffer();
-        video_setup_bitmap_draw();
-        shell_draw_image_rect(res, 0, 0, row, 0);
-        preview = scr_capture_create(row, 112, 0xFFFFFFF3, 0xFFFFFFFF);
-        object = shell_create_opponent_preview(slot);
-        camera_set(&matrix, 256);
-        model_draw_prepare();
-        for (;;)
+        xport_poll();
+        if (hd_menu_mode())
         {
-            video_setup_bitmap_draw();
-            vram_blit(captures[slot], label_area.x, label_area.y);
-            font->tint.r = 128;
-            font->tint.g = 128;
-            font->tint.b = 128;
-            label = shell_menu_text.opponent[(uint32)((sint8)match_state.opponent_flags[slot])];
-            font_draw_aligned(font, label, &label_area, 10, 0, 0);
-            font->tint.r = 124;
-            font->tint.g = 95;
-            font->tint.b = 22;
-            if ((pos & 1) != 0)
-            {
-                font_draw_aligned(font, pad_text_glyph_87, &label_area, 8, 0, 0);
-                font_draw_aligned(font, pad_text_glyph_88, &label_area, 9, 0, 0);
-            }
-            do
-            {
-                video_swap_buffer();
-                scr_capture_draw(preview, 0);
-                if ((pos & 1) == 0)
-                {
-                    font_draw_aligned(font, pad_text_glyph_87, &shell_selection_layout.opponent_controls, 8, 0, 0);
-                    font_draw_aligned(font, pad_text_glyph_88, &shell_selection_layout.opponent_controls, 9, 0, 0);
-                }
-                camera_set(&matrix, 256);
-                if ((sint8)match_state.opponent_flags[slot] != 0)
-                    render_object(&object->rigid.object);
-                DrawOTag(video_state.ordering + 4095);
-                RotMatrixY(16, &object->rigid.object.matrix);
-                callback = object->rigid.object.handler;
-                if (callback != 0)
-                    object_event(callback, &object->rigid.object, 0, NULL);
-                object->rigid.object.matrix.t[2] = 0x04000000;
-                object->rigid.object.matrix.t[0] = 0x04000000;
-                VSync(0);
-                DrawSync(0);
-                scr_capture_restore(preview);
-                SetDispMask(1);
-                input_poll();
-                input = input_buttons.pad[0] | input_buttons.pad[1];
-            } while ((input & 0xF8D00000) == 0);
+            hd_clock_reset(&clock, xport_frame(), 1);
+            if ((hd_menu_active() && !hd_menu_prepare_native()) || !shell_opponents_capture(objects, count, ++epoch, 1))
+                XASSERT(0);
+            dirty = 1;
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset && !shell_opponents_capture(objects, count, ++epoch, 1))
+            XASSERT(0);
+        outer_end = 0;
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            if (!draw_ui(context, count, pos, rects))
+                XASSERT(0);
+            if ((hd_menu_active() ? !hd_menu_prepare_native() : !hd_menu_og_frame()) || !shell_opponents_capture(objects, count, ++epoch, 0))
+                XASSERT(0);
+            dirty = 0;
+            RotMatrixY(16, &objects[slot]->rigid.object.matrix);
+            callback = objects[slot]->rigid.object.handler;
+            if (callback != NULL)
+                object_event(callback, &objects[slot]->rigid.object, 0, NULL);
+            objects[slot]->rigid.object.matrix.t[2] = 0x04000000;
+            objects[slot]->rigid.object.matrix.t[0] = 0x04000000;
+            input_poll();
+            input = input_buttons.pad[0] | input_buttons.pad[1];
+            if ((input & 0xF8D00000) == 0)
+                continue;
             audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 8 : 0);
             dir = (input >> 29 & 1) - (input >> 31);
             if ((pos & 1) != 0)
@@ -1574,34 +1828,38 @@ static void shell_draw_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded,
             {
                 do
                 {
-                    changed = (sint8)match_state.cars[2 + slot] + dir + 12;
-                    changed %= 12;
+                    changed = ((sint8)match_state.cars[2 + slot] + dir + 12) % 12;
                     match_state.cars[2 + slot] = (uint8)changed;
-                } while ((excluded & 1u << (changed & 31u)) != 0);
-                break;
+                } while ((excluded & 1u << (changed & 31)) != 0);
+                outer_end = 1;
             }
-            pos = (pos + (input >> 30 & 1) + 2 * count - ((input & 0x10000000) != 0 ? 1 : 0u)) % (2 * count);
-            if (pos / 2 != slot || (input & 0x08D00000) != 0)
+            if (!outer_end)
+            {
+                pos = (pos + (input >> 30 & 1) + 2 * count - ((input & 0x10000000) != 0 ? 1 : 0)) % (2 * count);
+                outer_end = pos / 2 != slot || (input & 0x08D00000) != 0;
+            }
+            if (!shell_opponents_bind(objects, first, count, rects))
+                XASSERT(0);
+            dirty = 1;
+            if (outer_end)
                 break;
         }
-        scr_capture_draw(preview, 0);
-        camera_set(&matrix, 256);
-        video_swap_buffer();
-        if ((sint8)match_state.opponent_flags[slot] != 0)
-            render_object(&object->rigid.object);
-        DrawOTag(video_state.ordering + 4095);
-        DrawSync(0);
-        scr_capture_restore(preview);
-        res_clear_materials(object->rigid.object.res);
-        object_destroy(&object->rigid.object);
-        scr_capture_destroy(preview, val);
-        video_setup_bitmap_draw();
-        font->tint.r = 128;
-        font->tint.g = 128;
-        font->tint.b = 128;
-        vram_blit(captures[slot], label_area.x, label_area.y);
-        label = shell_menu_text.opponent[(uint32)((sint8)match_state.opponent_flags[slot])];
-        font_draw_aligned(font, label, &label_area, 10, 0, 0);
+        if (outer_end)
+        {
+            if (!shell_opponents_bind(objects, first, count, rects) || (hd_menu_active() && !hd_menu_prepare_native()) || !shell_opponents_capture(objects, count, ++epoch, 1))
+                XASSERT(0);
+        }
+        if (dirty)
+        {
+            if (!draw_ui(context, count, pos, rects) || (!hd_menu_active() && !hd_menu_og_frame()))
+                XASSERT(0);
+            dirty = 0;
+        }
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            XASSERT(0);
+        if (!outer_end)
+            continue;
         if ((input & 0x08400000) != 0)
         {
             for (scan = 0; scan < count; ++scan)
@@ -1615,615 +1873,414 @@ static void shell_draw_opponents(const SHELL_IMAGE_SOURCE *res, uint32 excluded,
                     match_state.mode = (uint8)2;
                 else
                 {
-                    bank = shell_session.sound_bank;
                     input = 0;
-                    audio_start_effect(1, bank, 11);
+                    audio_start_effect(1, shell_session.sound_bank, 11);
                 }
             }
         }
-    } while ((input & 0x08D00000) == 0);
-    val = 0;
+        if ((input & 0x08D00000) != 0)
+            break;
+        goto activate;
+    }
+    if (!hd_menu_transition_source())
+        XASSERT(0);
     for (idx = 0; idx < count; ++idx)
     {
-        val = vram_release(captures[idx], val);
+        hd_menu_preview(first + idx, NULL, &rects[idx], 112, -13);
+        object_destroy(&objects[idx]->rigid.object);
     }
-    font_destroy(font);
+    for (idx = 0; idx < 12; ++idx)
+    {
+        if (touched[idx])
+            res_clear_materials(res_library[idx]);
+    }
+    hd_menu_layer(2, NULL, 0, NULL);
 }
 
-uint32 shell_select_dual_cars(uint32 excluded)
+typedef struct SHELL_PAIR_UI
 {
-    sint32 ox;
-    sint32 oy;
-    SCREEN_CAPTURE *initial_preview;
-    SCREEN_CAPTURE *preview;
-    uint32 sel[2] = {0, 6};
-    uint32 state[2] = {0, 0};
-    VEHICLE *objects[2];
-    VRAM_NODE *captures[4];
-    sint32 bars[2][3] = {
-        {0, 0, 0},
-        {0, 0, 0},
-    };
-    SPRITE_PACKET background, foreground;
-    TEXTURE tex_a, tex_b;
-    DR_TPAGE mode_packet = {.tag = 0x01000000, .code = {0}};
-    SPRT spr = {.tag = 0x04000000, .rgbc = {.rgbc = 0x67000000}};
-    SHELL_IMAGE_TABLE res;
-    const SOUND_BANK *bank;
-    FONT *font;
-    FONT *heading;
-    OBJECT *common;
-    MODEL *mesh;
-    VEHICLE *object;
-    const OBJECT_HANDLER *callback;
+    SHELL_CAR_UI fonts;
+    const SHELL_PLAYER_LAYOUT *layout;
+    sint32 cooperative;
+    VRAM_NODE *portraits[2];
+    SPRITE_PACKET portrait_sprites[2];
+    VEHICLE *objects[2], *visible[2];
+    uint32 selected[2], shown[2], state[2], waiting[2];
+    sint32 bars[2][3];
+} SHELL_PAIR_UI;
+
+static void shell_pair_portrait(SHELL_PAIR_UI *ui, const SHELL_IMAGE_SOURCE *image, uint32 player)
+{
+    const PSX_RECT *row = &ui->layout->portrait[player];
     VRAM_NODE *allocation;
-    const PSX_RECT *row;
-    uint32 player;
-    uint32 idx;
-    uint32 val;
-    sint32 oz;
-    uint32 x;
-    uint32 y;
-    uint32 offset;
-    uint32 input;
-    uint32 color;
-    uint32 result;
-    uint32 ticks;
-    sint32 deadline;
-    sint32 delta;
-    uint32 inc;
-    MATRIX matrix;
-    VECTOR translation;
-    FUNCTION_MARKER(0x00005660, "SHELL.DLL");
-    shell_image_table_load(&res, "Shell\\CharSel2.tbl", 19);
-    shell_load_vehicle_models();
-    transition_stop(0);
-    SetDispMask(0);
-    video_setup_bitmap_disp(1);
-    video_setup_bitmap_draw();
-    offset = 16;
-    bitmap_draw(res.image[offset].data, res.image[offset].bytes, &shell_scr_rect, &shell_scr_rect, 0);
-    heading = shell_font_create(SHELL_FONT_TITLE, 1);
-    heading->tint.r = 124;
-    heading->tint.g = 96;
-    heading->tint.b = 0;
-    font_draw_aligned(heading, shell_menu_text.dual_title[0], &shell_selection_layout.dual_title, 0x4442, 0, 0);
-    font_draw_aligned(heading, shell_menu_text.dual_title[1], &shell_selection_layout.dual_title, 0x4446, 0, 0);
-    heading->tint.r = 124;
-    heading->tint.g = 96;
-    heading->tint.b = 0;
-    font_destroy(heading);
-    shell_draw_footer(4, shell_footer_characters);
-    initial_preview = scr_capture_create(&shell_dual_layout.vehicle_preview[0], 160, 0, 0);
-    common = object_create_hierarchy(res_library[13], 10, &object_base_type, 0);
-    mesh = common->model;
-    mesh->render_flags = 64;
-    common->rot.x = 0xFC00;
-    common->pos.x = 0x04000000;
-    common->pos.y = 0x002FF800;
-    common->pos.z = 0x04000000;
-    object_update_extent(common);
-    object_update_matrix(common);
-    offset = 13;
-    shell_image_spr(&background, &res.image[offset], &tex_a, 94, 170);
-    DrawPrimNative(&background, sizeof(background));
-    background.spr.p[0].xy.x = (sint16)414;
-    DrawPrimNative(&background, sizeof(background));
-    tex_release(&tex_a);
-    offset = 14;
-    shell_image_spr(&background, &res.image[offset], &tex_a, 0, 0);
-    offset = 15;
-    shell_image_spr(&foreground, &res.image[offset], &tex_b, 0, 0);
-    DrawSync(0);
-    for (idx = 0; idx < 4; ++idx)
+    SPRITE_PACKET *sprite = &ui->portrait_sprites[player];
+    if (ui->portraits[player] != NULL)
+        vram_release(ui->portraits[player], 0);
+    allocation = vram_allocate(row->w, row->h, 64, 256, 256, 256);
+    XASSERT(allocation != NULL);
+    ui->portraits[player] = allocation;
+    gpu_frame_begin();
+    bitmap_draw_img(image->data, image->bytes, allocation->area.x, allocation->area.y, NULL, 2);
+    gpu_frame_end();
+    memset(sprite, 0, sizeof(*sprite));
+    sprite->page.tag = 0x01000000;
+    sprite->page.code[0] = (allocation->area.y & 0x100) >> 4 | (allocation->area.x & 0x3FF) >> 6 | 0x120 | (allocation->area.y & 0x200) << 2 | 0xE1000600;
+    sprite->spr.tag = 0x04000000;
+    sprite->spr.rgbc.rgbc = 0x67000000;
+    sprite->spr.p[0].xy.x = row->x;
+    sprite->spr.p[0].xy.y = row->y;
+    sprite->spr.p[0].uv.u = allocation->area.x & 63;
+    sprite->spr.p[0].uv.v = allocation->area.y;
+    sprite->spr.w = row->w;
+    sprite->spr.h = row->h;
+    MargePrimNative(&sprite->page.tag, &sprite->spr.tag);
+}
+
+static void shell_pair_ui_draw(SHELL_PAIR_UI *ui, sint32 opponents)
+{
+    FONT *font = ui->fonts.name;
+    uint32 player, index;
+    if (opponents)
     {
-        row = idx < 2 ? &shell_dual_layout.character_name[idx] : &shell_dual_layout.portrait[idx - 2];
-        captures[idx] = vram_save_rect(row);
+        video_draw_solid_rect(&shell_cooperative_opponent_clear[0], ui->layout->vehicle_background[0]);
+        video_draw_solid_rect(&shell_cooperative_opponent_clear[1], ui->layout->vehicle_background[1]);
     }
-    font = shell_font_create(SHELL_FONT_MENU, 1);
-    scr_capture_destroy(initial_preview, 0);
-    lighting_clear_color();
-    matrix_set_identity(&matrix);
-    for (;;)
+    ui->fonts.title->tint.r = 124;
+    ui->fonts.title->tint.g = 96;
+    ui->fonts.title->tint.b = 0;
+    if (ui->cooperative)
+        font_draw_aligned(ui->fonts.title, opponents ? shell_menu_text.enemy_title : shell_menu_text.cooperative_title, &shell_selection_heading_rect, 0x444A, 0, 0);
+    else
     {
-        ticks = game_clock.vblank_tick;
-        input_poll();
-        for (player = 0; player < 2; ++player)
+        font_draw_aligned(ui->fonts.title, shell_menu_text.dual_title[0], &shell_selection_layout.dual_title, 0x4442, 0, 0);
+        font_draw_aligned(ui->fonts.title, shell_menu_text.dual_title[1], &shell_selection_layout.dual_title, 0x4446, 0, 0);
+    }
+    shell_draw_footer_font(ui->fonts.footer, 4, opponents ? shell_footer_opponents : shell_footer_characters);
+    for (player = 0; player < 2; ++player)
+    {
+        const PSX_RECT *row = &ui->layout->vehicle_label[player];
+        font->tint.r = font->tint.g = font->tint.b = 128;
+        if (!opponents)
         {
-            video_swap_buffer();
-            if (state[player] == 0)
+            if (ui->portraits[player] != NULL)
+                DrawPrimNative(&ui->portrait_sprites[player], sizeof(ui->portrait_sprites[player]));
+            ui->fonts.statistics.spr.p[0].xy.x = ui->cooperative ? 188 : (player != 0 ? 414 : 94);
+            ui->fonts.statistics.spr.p[0].xy.y = ui->cooperative ? (player != 0 ? 280 : 68) : 170;
+            DrawPrimNative(&ui->fonts.statistics, sizeof(ui->fonts.statistics));
+            if (ui->portraits[player] != NULL)
+                font_draw_aligned(font, shell_characters[ui->shown[player]].name, &ui->layout->character_name[player], 10, 0, 0);
+        }
+        video_draw_solid_rect(row, ui->layout->vehicle_background[player]);
+        if (opponents)
+            font_draw_aligned(font, shell_menu_text.player[player], row, 2, 0, 0);
+        else if (ui->portraits[player] != NULL)
+        {
+            font_draw_aligned(font, ui->waiting[player] ? shell_menu_text.waiting : shell_characters[ui->shown[player]].vehicle_name, row, 2, 0, 0);
+            if (!ui->waiting[player])
             {
-                row = &shell_dual_layout.portrait[player];
-                allocation = vram_allocate(row->w, row->h, 64, 256, 256, 256);
-                video_setup_bitmap_draw();
-                vram_blit(captures[player + 2], row->x, row->y);
-                x = allocation->area.x;
-                offset = sel[player];
-                y = allocation->area.y;
-                bitmap_draw_img(res.image[offset].data, res.image[offset].bytes, x, y, NULL, 2);
-                y = (uint16)allocation->area.y;
-                mode_packet.code[0] = (y & 0x100) >> 4 | (((uint16)allocation->area.x) & 0x3FFu) >> 6 | 0x120 | (y & 0x200) << 2 | 0xE1000600;
-                DrawPrimNative(&mode_packet, sizeof(mode_packet));
-                val = (uint8)allocation->area.x;
-                spr.p[0].uv.u = val & 63;
-                val = (uint8)allocation->area.y;
-                spr.p[0].uv.v = val;
-                val = (uint16)row->x;
-                spr.p[0].xy.x = (sint16)val;
-                val = (uint16)row->y;
-                spr.p[0].xy.y = (sint16)val;
-                spr.w = row->w;
-                spr.h = row->h;
-                DrawPrimNative(&spr, sizeof(spr));
-                vram_release(allocation, DrawSync(0));
-                row = &shell_dual_layout.character_name[player];
-                vram_blit(captures[player], row->x, row->y);
-                font_draw_aligned(font, shell_characters[sel[player]].name, row, 10, 0, 0);
-                color = shell_dual_layout.vehicle_background[player];
-                row = &shell_dual_layout.vehicle_label[player];
-                video_draw_solid_rect(row, color);
-                font_draw_aligned(font, shell_characters[sel[player]].vehicle_name, row, 2, 0, 0);
-                font->tint.rgbc = font->tint.rgbc & 0xFF000000 | shell_dual_layout.stats_color[player];
+                font->tint.rgbc = font->tint.rgbc & 0xFF000000 | ui->layout->stats_color[player];
                 font_draw_aligned(font, pad_text_glyph_87, row, 0, 0, 0);
                 font_draw_aligned(font, pad_text_glyph_88, row, 1, 0, 0);
-                font->tint.r = 128;
-                font->tint.g = 128;
-                font->tint.b = 128;
-                preview = scr_capture_create(&shell_dual_layout.vehicle_preview[0], 0, 0, 0);
-                objects[player] = vehicle_create_from_variant(sel[player] & 0xFFFF);
-                object = objects[player];
-                if ((sint32)sel[player] < 12)
-                {
-                    object->rigid.object.flags |= 8;
-                    mesh = model_create_from_table(res_library[13], 11);
-                    object_create_ground_model(&objects[player]->rigid.object, mesh);
-                }
-                ox = shell_scene.vehicle_origin.vx;
-                oy = shell_scene.vehicle_origin.vy;
-                oz = shell_scene.vehicle_origin.vz;
-                objects[player]->rigid.object.pos.x = ox;
-                objects[player]->rigid.object.pos.y = oy;
-                objects[player]->rigid.object.pos.z = oz;
-                object_update_matrix(&objects[player]->rigid.object);
-                object_update_extent(&objects[player]->rigid.object);
-                scr_capture_destroy(preview, 0);
-                audio_play_effect(player + 1, shell_session.sound_bank, 4);
-                ++state[player];
             }
-            else if (state[player] == 1 || state[player] == 2)
-            {
-                if (state[player] == 1)
-                {
-                    fallback_tex.page = (320 - (player << 8) & 0x3FF) >> 6 | 0x110;
-                    color = shell_dual_layout.vehicle_background[player];
-                    preview = scr_capture_create(&shell_dual_layout.vehicle_preview[player], 160, 0xFFFFFFE4, color);
-                    scr_capture_draw(preview, 0);
-                    lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
-                    translation.vx = shell_scene.preview_camera.vx;
-                    translation.vy = shell_scene.preview_camera.vy;
-                    translation.vz = shell_scene.preview_camera.vz;
-                    TransMatrix(&matrix, &translation);
-                    camera_set(&matrix, 512);
-                    model_draw_prepare();
-                    RotMatrixY(32, &objects[player]->rigid.object.matrix);
-                    object = objects[player];
-                    callback = object->rigid.object.handler;
-                    if (callback != 0)
-                    {
-                        object_event(callback, &object->rigid.object, 0, NULL);
-                        object = objects[player];
-                        callback = object->rigid.object.handler;
-                    }
-                    if (callback != 0)
-                        object_event(callback, &object->rigid.object, 0, NULL);
-                    object = objects[player];
-                    if ((object->rigid.object.flags & 0x01100000) == 0x00100000)
-                    {
-                        audio_play_effect(player + 1, shell_session.sound_bank, ((uint32)object->rigid.mass < 0x1401 ? 3 : ((uint32)object->rigid.mass < 0x2001 ? 1 : 2)));
-                        object = objects[player];
-                        object->rigid.object.flags |= 0x01000000;
-                    }
-                    object = objects[player];
-                    object->rigid.object.matrix.t[2] = 0x04000000;
-                    object->rigid.object.matrix.t[0] = 0x04000000;
-                    render_object(&objects[player]->rigid.object);
-                    render_object(common);
-                    DrawOTag(video_state.ordering + 4095);
-                    DrawSync(0);
-                    scr_capture_destroy(preview, scr_capture_restore(preview));
-                }
-                video_setup_bitmap_draw();
-                for (idx = 0; idx < 3; ++idx)
-                {
-                    delta = (uint32)vehicle_tuning[sel[player]].disp_stats[idx] - bars[player][idx];
-                    inc = delta < -1 ? -1 : (delta > 1 ? 1 : delta);
-                    bars[player][idx] += inc;
-                    shell_draw_stat_bar(player != 0 ? 448 : 128, 176 + idx * 28, 98, bars[player][idx] * 5u, &background, &foreground);
-                }
-            }
-            input = input_buttons.pad[player];
-            if ((input & 0xA8D00000) != 0 || (input_buttons.pad[0] & 0x00900000) != 0)
-            {
-                audio_start_effect(player + 1, shell_session.sound_bank, 0);
-                if (state[player] != 2)
-                {
-                    if ((input_buttons.pad[player] & 0x08400000) != 0 && sel[1 - player] == sel[player] && (match_state.cheats & 32) == 0)
-                    {
-                        audio_start_effect(player + 1, shell_session.sound_bank, 11);
-                        continue;
-                    }
-                    if (sel[player] != sel[1 - player])
-                        res_clear_materials(objects[player]->rigid.object.res);
-                    object_destroy(&objects[player]->rigid.object);
-                }
-                input = input_buttons.pad[player];
-                if ((input & 0x08400000) != 0)
-                {
-                    if (state[player] != 2)
-                    {
-                        bank = shell_session.sound_bank;
-                        audio_start_effect(player + 3, bank, shell_characters[sel[player]].confirmation_sound);
-                        if (state[1 - player] != 2)
-                        {
-                            color = shell_dual_layout.vehicle_background[player];
-                            row = &shell_dual_layout.vehicle_label[player];
-                            video_draw_solid_rect(row, color);
-                            font_draw_aligned(font, shell_menu_text.waiting, row, 2, 0, 0);
-                        }
-                        state[player] = 2;
-                    }
-                }
-                else
-                {
-                    state[player] = 0;
-                    do
-                    {
-                        input = input_buttons.pad[player];
-                        sel[player] = (sel[player] + (input >> 29 & 1) + ((input & 0x80000000) != 0 ? 12 : 13)) % 13;
-                    } while ((excluded & 1u << sel[player]) != 0);
-                }
-            }
-            SetDispMask(1);
         }
-        video_setup_bitmap_draw();
-        deadline = ticks + 2;
-        if ((sint32)game_clock.vblank_tick < deadline)
-            do
+        if (!opponents)
+        {
+            for (index = 0; index < 3; ++index)
             {
-                VSync(0);
-            } while ((sint32)game_clock.vblank_tick < deadline);
-        if (state[0] == 2 && state[1] == 2)
-            break;
-        if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00900000) != 0)
-            break;
+                shell_draw_stat_bar(ui->cooperative ? 222 : (player != 0 ? 448 : 128), (ui->cooperative ? (player != 0 ? 286 : 74) : 176) + index * 28, 98, ui->bars[player][index] * 5, &ui->fonts.empty, &ui->fonts.filled);
+            }
+        }
     }
-    if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00900000) != 0)
-        audio_start_effect(1, shell_session.sound_bank, 8);
-    for (idx = 0; idx < 6; ++idx)
-    {
-        match_state.cars[2 + idx] = (uint8)255;
-    }
-    result = 0;
-    for (idx = 0; idx < 4; ++idx)
-    {
-        result = vram_release(captures[idx], result);
-    }
-    object_destroy_tree(common);
-    font_destroy(font);
-    shell_free_vehicle_models();
-    video_select_buffer(video_state.ot_buffer_idx);
-    shell_image_table_release(&res);
-    return sel[0] | sel[1] << 8;
 }
 
-uint32 shell_select_cooperative_cars(uint32 excluded)
+static sint32 shell_pair_ui(SHELL_PAIR_UI *ui)
 {
-    sint32 ox;
-    sint32 oy;
-    SCREEN_CAPTURE *initial_preview;
-    SCREEN_CAPTURE *preview;
-    uint32 sel[2] = {0, 6};
-    uint32 state[2] = {0, 0};
-    VEHICLE *objects[2];
-    VRAM_NODE *captures[4];
-    sint32 bars[2][3] = {
-        {0, 0, 0},
-        {0, 0, 0},
-    };
-    SPRITE_PACKET background, foreground;
-    TEXTURE tex_a, tex_b;
-    DR_TPAGE mode_packet = {.tag = 0x01000000, .code = {0}};
-    SPRT spr = {.tag = 0x04000000, .rgbc = {.rgbc = 0x67000000}};
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_pair_ui_draw(ui, 0);
+    return hd_menu_ui_end();
+}
+
+static sint32 shell_cooperative_opponents_ui(void *context, uint32 count, uint32 pos, const PSX_RECT *rects)
+{
+    SHELL_PAIR_UI *ui = context;
+    FONT *font = ui->fonts.name;
+    uint32 index;
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_pair_ui_draw(ui, 1);
+    for (index = 0; index < count; ++index)
+    {
+        PSX_RECT label = shell_selection_layout.opponent_label_default;
+        label.y = rects[index].y + rects[index].h;
+        font->tint.r = font->tint.g = font->tint.b = 128;
+        font_draw_aligned(font, shell_menu_text.opponent[(uint32)(sint8)match_state.opponent_flags[index]], &label, 10, 0, 0);
+        if (pos / 2 == index)
+        {
+            font->tint.r = 124;
+            font->tint.g = 95;
+            font->tint.b = 22;
+            if ((pos & 1) == 0)
+                label = rects[index];
+            font_draw_aligned(font, pad_text_glyph_87, &label, 8, 0, 0);
+            font_draw_aligned(font, pad_text_glyph_88, &label, 9, 0, 0);
+        }
+    }
+    return hd_menu_ui_end();
+}
+
+static void shell_pair_release_player(SHELL_PAIR_UI *ui, uint32 player)
+{
+    if (ui->objects[player] != NULL && ui->objects[player] != ui->visible[player])
+        object_destroy(&ui->objects[player]->rigid.object);
+    if (ui->visible[player] != NULL)
+        object_destroy(&ui->visible[player]->rigid.object);
+    ui->objects[player] = ui->visible[player] = NULL;
+}
+
+static sint32 shell_pair_capture(SHELL_PAIR_UI *ui, OBJECT *common, uint64 epoch, sint32 reset)
+{
+    uint32 player;
+    if (hd_menu_active() && !hd_menu_prepare_native())
+        return 0;
+    for (player = 0; player < 2; ++player)
+    {
+        if (ui->visible[player] != NULL && !hd_object_capture(&ui->visible[player]->rigid.object, epoch, reset))
+            return 0;
+    }
+    return hd_object_capture(common, epoch, reset);
+}
+
+static uint32 shell_select_pair_cars(uint32 excluded, sint32 cooperative)
+{
     SHELL_IMAGE_TABLE res;
-    const SOUND_BANK *bank;
-    FONT *font;
-    FONT *heading;
+    SHELL_PAIR_UI ui = {0};
     OBJECT *common;
-    MODEL *mesh;
     VEHICLE *object;
     const OBJECT_HANDLER *callback;
-    VRAM_NODE *allocation;
-    const PSX_RECT *row;
-    uint32 player;
-    uint32 idx;
-    uint32 val;
-    sint32 oz;
-    uint32 x;
-    uint32 y;
-    uint32 offset;
-    uint32 input;
-    uint32 color;
-    uint32 result;
-    uint32 ticks;
-    sint32 deadline;
-    sint32 delta;
-    uint32 inc;
+    HD_CLOCK clock;
+    uint64 epoch = 0, field;
+    uint32 player, index, input, due, step, result;
+    sint32 dirty, reset, finished;
+    float fraction;
     MATRIX matrix;
-    VECTOR translation;
-    FUNCTION_MARKER(0x000063E4, "SHELL.DLL");
+    ui.cooperative = cooperative;
+    ui.layout = cooperative ? &shell_cooperative_layout : &shell_dual_layout;
+    ui.selected[1] = 6;
     shell_image_table_load(&res, "Shell\\CharSel2.tbl", 19);
     shell_load_vehicle_models();
     transition_stop(0);
+    gpu_frame_begin();
     SetDispMask(0);
+    video_setup_bitmap_disp(1);
+    shell_image_spr(&ui.fonts.statistics, &res.image[13], &ui.fonts.statistics_texture, cooperative ? 188 : 94, cooperative ? 68 : 170);
+    shell_image_spr(&ui.fonts.empty, &res.image[14], &ui.fonts.empty_texture, 0, 0);
+    shell_image_spr(&ui.fonts.filled, &res.image[15], &ui.fonts.filled_texture, 0, 0);
+    ui.fonts.title = shell_font_create(SHELL_FONT_TITLE, 1);
+    ui.fonts.footer = shell_font_create(SHELL_FONT_MENU, 1);
+    ui.fonts.name = shell_font_create(SHELL_FONT_MENU, 1);
+    gpu_frame_end();
+    if (ui.fonts.title == NULL || ui.fonts.footer == NULL || ui.fonts.name == NULL || !hd_menu_begin(res.image[cooperative ? 17 : 16].data, res.image[cooperative ? 17 : 16].bytes))
+        XASSERT(0);
+    lighting_clear_color();
+    lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
+    matrix_set_identity(&matrix);
+    set_model_pos(matrix.t, &shell_scene.preview_camera);
+    camera_set(&matrix, 512);
+    model_draw_prepare();
+    common = object_create_hierarchy(res_library[13], 10, &object_base_type, 0);
+    common->model->render_flags = 64;
+    common->rot.x = 0xFC00;
+    set_model_pos(common->pos.v, &shell_scene.marker_origin);
+    object_update_extent(common);
+    object_update_matrix(common);
+restart:
+    ui.state[0] = ui.state[1] = 0;
+    ui.waiting[0] = ui.waiting[1] = 0;
+    finished = 0;
+    dirty = 1;
+    if (!shell_pair_ui(&ui) || !shell_pair_capture(&ui, common, ++epoch, 1))
+        XASSERT(0);
+    hd_clock_reset(&clock, xport_frame(), 2);
+    SetDispMask(1);
     for (;;)
     {
-        res_clear_materials(res_library[13]);
-        state[1] = 0;
-        state[0] = 0;
-        video_setup_bitmap_disp(1);
-        video_setup_bitmap_draw();
-        offset = 17;
-        bitmap_draw(res.image[offset].data, res.image[offset].bytes, &shell_scr_rect, &shell_scr_rect, 0);
-        heading = shell_font_create(SHELL_FONT_TITLE, 1);
-        heading->tint.r = 124;
-        heading->tint.g = 96;
-        heading->tint.b = 0;
-        font_draw_aligned(heading, shell_menu_text.cooperative_title, &shell_selection_heading_rect, 0x444A, 0, 0);
-        font_destroy(heading);
-        shell_draw_footer(4, shell_footer_characters);
-        initial_preview = scr_capture_create(&shell_cooperative_layout.vehicle_preview[0], 160, 0, 0);
-        common = object_create_hierarchy(res_library[13], 10, &object_base_type, 0);
-        mesh = common->model;
-        mesh->render_flags = 64;
-        common->rot.x = 0xFC00;
-        common->pos.x = 0x04000000;
-        common->pos.y = 0x002FF800;
-        common->pos.z = 0x04000000;
-        object_update_extent(common);
-        object_update_matrix(common);
-        for (idx = 0; idx < 4; ++idx)
+        xport_poll();
+        if (hd_menu_mode())
         {
-            row = idx < 2 ? &shell_cooperative_layout.character_name[idx] : &shell_cooperative_layout.portrait[idx - 2];
-            captures[idx] = vram_save_rect(row);
+            hd_clock_reset(&clock, xport_frame(), 2);
+            if (!shell_pair_capture(&ui, common, ++epoch, 1))
+                XASSERT(0);
+            dirty = 1;
         }
-        offset = 13;
-        shell_image_spr(&background, &res.image[offset], &tex_a, 188, 68);
-        DrawPrimNative(&background, sizeof(background));
-        background.spr.p[0].xy.y = (sint16)280;
-        DrawPrimNative(&background, sizeof(background));
-        tex_release(&tex_a);
-        offset = 14;
-        shell_image_spr(&background, &res.image[offset], &tex_a, 0, 0);
-        offset = 15;
-        shell_image_spr(&foreground, &res.image[offset], &tex_b, 0, 0);
-        DrawSync(0);
-        font = shell_font_create(SHELL_FONT_MENU, 1);
-        scr_capture_destroy(initial_preview, 0);
-        lighting_clear_color();
-        matrix_set_identity(&matrix);
-        for (;;)
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset && !shell_pair_capture(&ui, common, ++epoch, 1))
+            XASSERT(0);
+        for (step = 0; step < due; ++step)
         {
-            ticks = game_clock.vblank_tick;
+            hd_clock_step(&clock);
             input_poll();
             for (player = 0; player < 2; ++player)
             {
-                video_swap_buffer();
-                if (state[player] == 0)
+                if (ui.state[player] == 0)
                 {
-                    row = &shell_cooperative_layout.portrait[player];
-                    allocation = vram_allocate(row->w, row->h, 64, 256, 256, 256);
-                    video_setup_bitmap_draw();
-                    vram_blit(captures[player + 2], row->x, row->y);
-                    x = allocation->area.x;
-                    offset = sel[player];
-                    y = allocation->area.y;
-                    bitmap_draw_img(res.image[offset].data, res.image[offset].bytes, x, y, NULL, 2);
-                    y = (uint16)allocation->area.y;
-                    mode_packet.code[0] = (y & 0x100) >> 4 | (((uint16)allocation->area.x) & 0x3FFu) >> 6 | 0x120 | (y & 0x200) << 2 | 0xE1000600;
-                    DrawPrimNative(&mode_packet, sizeof(mode_packet));
-                    val = (uint8)allocation->area.x;
-                    spr.p[0].uv.u = val & 63;
-                    val = (uint8)allocation->area.y;
-                    spr.p[0].uv.v = val;
-                    val = (uint16)row->x;
-                    spr.p[0].xy.x = (sint16)val;
-                    val = (uint16)row->y;
-                    spr.p[0].xy.y = (sint16)val;
-                    spr.w = row->w;
-                    spr.h = row->h;
-                    DrawPrimNative(&spr, sizeof(spr));
-                    vram_release(allocation, DrawSync(0));
-                    video_setup_bitmap_draw();
-                    row = &shell_cooperative_layout.character_name[player];
-                    vram_blit(captures[player], row->x, row->y);
-                    font_draw_aligned(font, shell_characters[sel[player]].name, row, 10, 0, 0);
-                    color = shell_cooperative_layout.vehicle_background[player];
-                    row = &shell_cooperative_layout.vehicle_label[player];
-                    video_draw_solid_rect(row, color);
-                    font_draw_aligned(font, shell_characters[sel[player]].vehicle_name, row, 2, 0, 0);
-                    font->tint.rgbc = font->tint.rgbc & 0xFF000000 | shell_cooperative_layout.stats_color[player];
-                    font_draw_aligned(font, pad_text_glyph_87, row, 0, 0, 0);
-                    font_draw_aligned(font, pad_text_glyph_88, row, 1, 0, 0);
-                    font->tint.r = 128;
-                    font->tint.g = 128;
-                    font->tint.b = 128;
-                    preview = scr_capture_create(&shell_cooperative_layout.vehicle_preview[0], 0, 0, 0);
-                    objects[player] = vehicle_create_from_variant(sel[player] & 0xFFFF);
-                    object = objects[player];
-                    if ((sint32)sel[player] < 12)
+                    if (ui.objects[player] != NULL && ui.objects[player] != ui.visible[player])
+                        object_destroy(&ui.objects[player]->rigid.object);
+                    shell_pair_portrait(&ui, &res.image[ui.selected[player]], player);
+                    ui.shown[player] = ui.selected[player];
+                    ui.waiting[player] = 0;
+                    object = vehicle_create_from_variant(ui.selected[player] & 65535);
+                    ui.objects[player] = object;
+                    if (ui.selected[player] < 12)
                     {
                         object->rigid.object.flags |= 8;
-                        mesh = model_create_from_table(res_library[13], 11);
-                        object_create_ground_model(&objects[player]->rigid.object, mesh);
+                        object_create_ground_model(&object->rigid.object, model_create_from_table(res_library[13], 11));
                     }
-                    ox = shell_scene.vehicle_origin.vx;
-                    oy = shell_scene.vehicle_origin.vy;
-                    oz = shell_scene.vehicle_origin.vz;
-                    objects[player]->rigid.object.pos.x = ox;
-                    objects[player]->rigid.object.pos.y = oy;
-                    objects[player]->rigid.object.pos.z = oz;
-                    object_update_matrix(&objects[player]->rigid.object);
-                    object_update_extent(&objects[player]->rigid.object);
-                    scr_capture_destroy(preview, 0);
+                    set_model_pos(object->rigid.object.pos.v, &shell_scene.vehicle_origin);
+                    object_update_matrix(&object->rigid.object);
+                    object_update_extent(&object->rigid.object);
                     audio_play_effect(player + 1, shell_session.sound_bank, 4);
-                    ++state[player];
+                    ui.state[player] = 1;
                 }
-                else if (state[player] == 1 || state[player] == 2)
+                else
                 {
-                    if (state[player] == 1)
+                    if (ui.state[player] == 1)
                     {
-                        val = (uint16)shell_cooperative_layout.vehicle_preview[0].w;
-                        fallback_tex.page = (320 - (player << 8) & 0x3FF) >> 6 | 0x110;
-                        color = shell_cooperative_layout.vehicle_background[player];
-                        preview = scr_capture_create(&shell_cooperative_layout.vehicle_preview[player], (sint16)val / 2, 0xFFFFFFE4, color);
-                        scr_capture_draw(preview, 0);
-                        lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
-                        translation.vx = shell_scene.preview_camera.vx;
-                        translation.vy = shell_scene.preview_camera.vy;
-                        translation.vz = shell_scene.preview_camera.vz;
-                        TransMatrix(&matrix, &translation);
+                        object = ui.objects[player];
+                        fallback_tex.page = ((320 - (player << 8)) & 0x3FF) >> 6 | 0x110;
                         camera_set(&matrix, 512);
-                        model_draw_prepare();
-                        RotMatrixY(32, &objects[player]->rigid.object.matrix);
-                        object = objects[player];
+                        RotMatrixY(32, &object->rigid.object.matrix);
                         callback = object->rigid.object.handler;
-                        if (callback != 0)
-                        {
+                        if (callback != NULL)
                             object_event(callback, &object->rigid.object, 0, NULL);
-                            object = objects[player];
-                            callback = object->rigid.object.handler;
-                        }
-                        if (callback != 0)
+                        callback = object->rigid.object.handler;
+                        if (callback != NULL)
                             object_event(callback, &object->rigid.object, 0, NULL);
-                        object = objects[player];
                         if ((object->rigid.object.flags & 0x01100000) == 0x00100000)
                         {
-                            audio_play_effect(player + 1, shell_session.sound_bank, ((uint32)object->rigid.mass < 0x1401 ? 3 : ((uint32)object->rigid.mass < 0x2001 ? 1 : 2)));
-                            object = objects[player];
+                            audio_play_effect(player + 1, shell_session.sound_bank, (uint32)object->rigid.mass < 5121 ? 3 : (uint32)object->rigid.mass < 8193 ? 1 : 2);
                             object->rigid.object.flags |= 0x01000000;
                         }
-                        object = objects[player];
-                        object->rigid.object.matrix.t[2] = 0x04000000;
-                        object->rigid.object.matrix.t[0] = 0x04000000;
-                        render_object(&objects[player]->rigid.object);
-                        render_object(common);
-                        DrawOTag(video_state.ordering + 4095);
-                        DrawSync(0);
-                        scr_capture_destroy(preview, scr_capture_restore(preview));
+                        object->rigid.object.matrix.t[0] = object->rigid.object.matrix.t[2] = 0x04000000;
+                        if (ui.visible[player] != NULL && ui.visible[player] != object)
+                        {
+                            hd_menu_preview(player * 2, NULL, &ui.layout->vehicle_preview[player], 160, -28);
+                            object_destroy(&ui.visible[player]->rigid.object);
+                        }
+                        ui.visible[player] = object;
+                        if (!hd_menu_preview(player * 2, &object->rigid.object, &ui.layout->vehicle_preview[player], 160, -28) || !hd_menu_preview(player * 2 + 1, common, &ui.layout->vehicle_preview[player], 160, -28) || !hd_menu_preview_underlay(player * 2 + 1, player * 2))
+                            XASSERT(0);
+                        hd_menu_preview_background(player * 2, 1, ui.layout->vehicle_background[player]);
                     }
-                    video_setup_bitmap_draw();
-                    for (idx = 0; idx < 3; ++idx)
+                    for (index = 0; index < 3; ++index)
                     {
-                        delta = (uint32)vehicle_tuning[sel[player]].disp_stats[idx] - bars[player][idx];
-                        inc = delta < -1 ? -1 : (delta > 1 ? 1 : delta);
-                        bars[player][idx] += inc;
-                        shell_draw_stat_bar(222, (player != 0 ? 286 : 74) + idx * 28, 98, bars[player][idx] * 5u, &background, &foreground);
+                        sint32 delta = (sint32)vehicle_tuning[ui.selected[player]].disp_stats[index] - ui.bars[player][index];
+                        ui.bars[player][index] += delta < -1 ? -1 : delta > 1 ? 1 : delta;
                     }
                 }
                 input = input_buttons.pad[player];
                 if ((input & 0xA8D00000) != 0 || (input_buttons.pad[0] & 0x00900000) != 0)
                 {
                     audio_start_effect(player + 1, shell_session.sound_bank, 0);
-                    if (state[player] != 2)
+                    if (ui.state[player] != 2 && (input & 0x08400000) != 0 && ui.selected[1 - player] == ui.selected[player] && (match_state.cheats & 32) == 0)
                     {
-                        if ((input_buttons.pad[player] & 0x08400000) != 0 && sel[1 - player] == sel[player] && (match_state.cheats & 32) == 0)
-                        {
-                            audio_start_effect(player + 1, shell_session.sound_bank, 11);
-                            continue;
-                        }
-                        if (sel[player] != sel[1 - player] || state[1 - player] == 2)
-                            res_clear_materials(objects[player]->rigid.object.res);
-                        object_destroy(&objects[player]->rigid.object);
+                        audio_start_effect(player + 1, shell_session.sound_bank, 11);
+                        continue;
                     }
-                    input = input_buttons.pad[player];
                     if ((input & 0x08400000) != 0)
                     {
-                        if (state[player] != 2)
+                        if (ui.state[player] != 2)
                         {
-                            bank = shell_session.sound_bank;
-                            audio_start_effect(player + 3, bank, shell_characters[sel[player]].confirmation_sound);
-                            if (state[1 - player] != 2)
-                            {
-                                color = shell_cooperative_layout.vehicle_background[player];
-                                row = &shell_cooperative_layout.vehicle_label[player];
-                                video_draw_solid_rect(row, color);
-                                font_draw_aligned(font, shell_menu_text.waiting, row, 2, 0, 0);
-                            }
-                            state[player] = 2;
+                            audio_start_effect(player + 3, shell_session.sound_bank, shell_characters[ui.selected[player]].confirmation_sound);
+                            if (ui.state[1 - player] != 2)
+                                ui.waiting[player] = 1;
+                            ui.state[player] = 2;
                         }
                     }
                     else
                     {
-                        state[player] = 0;
-                        do
-                        {
-                            input = input_buttons.pad[player];
-                            sel[player] = (sel[player] + (input >> 29 & 1) + ((input & 0x80000000) != 0 ? 12 : 13)) % 13;
-                        } while ((excluded & 1u << sel[player]) != 0);
+                        ui.state[player] = 0;
+                        ui.selected[player] = shell_car_next_entry(ui.selected[player], input, excluded);
                     }
                 }
-                SetDispMask(1);
             }
-            video_setup_bitmap_draw();
-            deadline = ticks + 2;
-            if ((sint32)game_clock.vblank_tick < deadline)
-                do
-                {
-                    VSync(0);
-                } while ((sint32)game_clock.vblank_tick < deadline);
-            if (state[0] == 2 && state[1] == 2)
-                break;
-            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00900000) != 0)
+            finished = (ui.state[0] == 2 && ui.state[1] == 2) || ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00900000) != 0;
+            if (!shell_pair_capture(&ui, common, ++epoch, finished))
+                XASSERT(0);
+            dirty = 1;
+            if (finished)
                 break;
         }
-        video_draw_solid_rect(&shell_cooperative_layout.vehicle_label[0], shell_cooperative_layout.vehicle_background[0]);
-        font_draw_aligned(font, shell_menu_text.player[0], &shell_cooperative_layout.vehicle_label[0], 2, 0, 0);
-        video_draw_solid_rect(&shell_cooperative_layout.vehicle_label[1], shell_cooperative_layout.vehicle_background[1]);
-        font_draw_aligned(font, shell_menu_text.player[1], &shell_cooperative_layout.vehicle_label[1], 2, 0, 0);
-        result = tex_release(&tex_a);
-        result = tex_release(&tex_b);
-        for (idx = 0; idx < 4; ++idx)
+        if (dirty)
         {
-            result = vram_release(captures[idx], result);
+            if (!shell_pair_ui(&ui) || (!hd_menu_active() && !hd_menu_og_frame()))
+                XASSERT(0);
+            dirty = 0;
         }
-        object_destroy_tree(common);
-        font_destroy(font);
-        if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) == 0)
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            XASSERT(0);
+        if (!finished)
+            continue;
+        if (!cooperative || ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08400000) == 0)
         {
-            audio_start_effect(1, shell_session.sound_bank, 0);
+            if (cooperative || ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00900000) != 0)
+                audio_start_effect(1, shell_session.sound_bank, cooperative ? 0 : 8);
+            if (!hd_menu_transition_source())
+                XASSERT(0);
             break;
         }
-        video_setup_bitmap_draw();
-        video_draw_solid_rect(&shell_cooperative_opponent_clear[0], shell_cooperative_layout.vehicle_background[0]);
-        video_draw_solid_rect(&shell_cooperative_opponent_clear[1], shell_cooperative_layout.vehicle_background[1]);
-        heading = shell_font_create(SHELL_FONT_TITLE, 1);
-        heading->tint.r = 124;
-        heading->tint.g = 96;
-        heading->tint.b = 0;
-        offset = 17;
-        bitmap_draw(res.image[offset].data, res.image[offset].bytes, &shell_scr_rect, &shell_selection_heading_rect, 0);
-        font_draw_aligned(heading, shell_menu_text.enemy_title, &shell_selection_heading_rect, 0x444A, 0, 0);
-        font_destroy(heading);
-        res_clear_materials(res_library[13]);
-        offset = 18;
-        shell_draw_opponents(&res.image[offset], 1u << sel[0] | 1u << sel[1], SHELL_COOPERATIVE_OPPONENT_COUNT, shell_cooperative_opponent_rects);
+        shell_select_opponents(&res.image[18], 1u << ui.selected[0] | 1u << ui.selected[1], SHELL_COOPERATIVE_OPPONENT_COUNT, shell_cooperative_opponent_rects, 4, shell_cooperative_opponents_ui, &ui);
         if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x00100000) == 0)
             break;
+        for (player = 0; player < 2; ++player)
+        {
+            hd_menu_preview(player * 2, NULL, &ui.layout->vehicle_preview[player], 160, -28);
+            hd_menu_preview(player * 2 + 1, NULL, &ui.layout->vehicle_preview[player], 160, -28);
+            hd_menu_preview_background(player * 2, 0, 0);
+            shell_pair_release_player(&ui, player);
+        }
+        camera_set(&matrix, 512);
+        goto restart;
     }
+    if (!cooperative)
+    {
+        for (index = 0; index < 6; ++index)
+        {
+            match_state.cars[2 + index] = (uint8)255;
+        }
+    }
+    result = ui.selected[0] | ui.selected[1] << 8;
+    hd_menu_end();
+    for (player = 0; player < 2; ++player)
+    {
+        shell_pair_release_player(&ui, player);
+        if (ui.portraits[player] != NULL)
+            vram_release(ui.portraits[player], 0);
+    }
+    object_destroy_tree(common);
+    font_destroy(ui.fonts.title);
+    font_destroy(ui.fonts.footer);
+    font_destroy(ui.fonts.name);
+    tex_release(&ui.fonts.statistics_texture);
+    tex_release(&ui.fonts.empty_texture);
+    tex_release(&ui.fonts.filled_texture);
     shell_free_vehicle_models();
     video_select_buffer(video_state.ot_buffer_idx);
     shell_image_table_release(&res);
-    return sel[0] | sel[1] << 8;
+    return result;
+}
+
+uint32 shell_select_dual_cars(uint32 excluded)
+{
+    FUNCTION_MARKER(0x00005660, "SHELL.DLL");
+    return shell_select_pair_cars(excluded, 0);
+}
+
+uint32 shell_select_cooperative_cars(uint32 excluded)
+{
+    FUNCTION_MARKER(0x000063E4, "SHELL.DLL");
+    return shell_select_pair_cars(excluded, 1);
 }
 
 static const SHELL_LOCATION *shell_quest_location(uint32 character, uint32 stage)
@@ -2246,279 +2303,77 @@ static uint32 shell_map_normalize_pair(const sint16 *input, sint16 *output)
     return root;
 }
 
-uint32 shell_select_quest(uint32 character)
+static uint32 shell_quest_initial_stage(uint32 flags, uint32 count)
 {
-    uint32 bitmap_bytes = 0;
-    uint8 *bitmap_data;
-    SCREEN_CAPTURE *heading;
-    SCREEN_CAPTURE *raw = NULL;
-    FUNCTION_MARKER(0x00003544, "SHELL.DLL");
-    RESOURCE *model_asset;
-    RESOURCE_DATA data, image;
-    uint32 stage = 0, state = 0, flags, count, val;
-    FONT *font;
-    VRAM_NODE *saved_rect;
-    FONT *name_font;
-    FONT *description_font;
-    OBJECT *objects[8], *cursor, *marker;
-    const CAMPAIGN_STAGE *route, *rec;
-    const CAMPAIGN_CHARACTER *table;
-    uint32 idx;
-    uint32 input;
-    sint32 bit;
-    uint32 result = 0;
-    uint32 slot;
-    const SHELL_LOCATION *level, *prev_level;
-    sint32 movement;
-    uint32 pos;
-    MATRIX matrix;
-    VECTOR translation;
-    PSX_RECT rect;
-    static POLY_F4 polygon;
-    static uint32 polygon_registered;
-    uint32 level_idx;
-    OBJECT *object;
-    uint32 initialized_objects = 0;
-    sint16 pair[2];
-    uint16 first_x, first_y, last_x, last_y;
-    sint32 offset_x, offset_y;
-    flags = campaign_progress.stage_bits[character];
-    if (flags == 0)
-        campaign_progress.stage_bits[character] = (uint8)1;
-    count = campaign_character(character)->stage_count;
-    flags = campaign_progress.stage_bits[character];
+    uint32 stage = 0;
     if ((sint32)flags < (sint32)(1u << (count & 31)))
         stage = 31u - Lzc(flags);
     else
+    {
         while ((sint32)stage < (sint32)(count - 1) && (flags >> (stage & 31) & 1) != 0)
         {
             ++stage;
         }
-    data.data = asset_read_file("Shell\\Locatns.BIN", &data.bytes);
-    XASSERT(data.data != NULL);
-    model_asset = res_create_bin(data);
-    bitmap_data = asset_read_file("Shell\\Map.bsd", &bitmap_bytes);
-    XASSERT(bitmap_data != NULL);
-    transition_stop(0);
-    SetDispMask(0);
-    video_setup_bitmap_disp(0);
-    shell_clear_scr();
-    video_setup_bitmap_draw();
-    bitmap_draw_img(bitmap_data, bitmap_bytes, 0, 0, NULL, 0);
-    free(bitmap_data);
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 124;
-    font->tint.g = 96;
-    font->tint.b = 0;
-    font_draw_aligned(font, shell_menu_text.quest_title, &shell_selection_layout.campaign_title, 0x444A, 0, 0);
-    font_destroy(font);
-    shell_draw_footer(4, shell_footer_menu);
-    heading = scr_capture_create(&shell_selection_layout.campaign_preview, shell_selection_layout.campaign_preview.w / 2, shell_selection_layout.campaign_preview.h / 2, 0);
-    saved_rect = vram_save_rect(&shell_selection_layout.campaign_description);
-    name_font = shell_font_create(SHELL_FONT_MENU, 0);
-    description_font = shell_font_create(SHELL_FONT_DETAIL, 0);
-    idx = 0;
-    while ((sint32)idx < (sint32)model_asset->material_count)
-    {
-        image = model_asset->material_images[idx];
-        XASSERT(image.bytes >= 8);
-        memcpy(&val, image.data + 4, sizeof(val));
-        val |= 16;
-        memcpy(image.data + 4, &val, sizeof(val));
-        ++idx;
     }
-    matrix_set_identity(&matrix);
-    translation = shell_scene.map_camera;
-    TransMatrix(&matrix, &translation);
-    lighting_clear_color();
-    lighting_set(1, shell_scene.campaign_light.v, 0xFFFFFF);
-    camera_set(&matrix, 512);
-    if (polygon_registered == 0)
+    return stage;
+}
+
+static void shell_quest_routes(uint32 character)
+{
+    POLY_F4 polygon = {.tag = 0x05000000, .rgbc = {.rgbc = 0x28000000}};
+    const CAMPAIGN_CHARACTER *table = campaign_character(character);
+    uint32 index;
+    for (index = 1; index < table->stage_count; ++index)
     {
-        if (!gpu_register_packet_range(&polygon, sizeof(polygon)))
-        {
-            XASSERT(0);
-        }
-        polygon_registered = 1;
+        const SHELL_LOCATION *first = shell_quest_location(character, index - 1);
+        const SHELL_LOCATION *last = shell_quest_location(character, index);
+        sint16 pair[2] = {(uint16)(last->map_x - first->map_x), (uint16)(last->map_y - first->map_y)};
+        sint32 offset_x, offset_y;
+        shell_map_normalize_pair(pair, pair);
+        offset_x = pair[1] / 1024;
+        offset_y = pair[0] / 1024;
+        polygon.p[0].x = (uint16)(first->map_x + offset_x);
+        polygon.p[0].y = (uint16)(first->map_y - offset_y);
+        polygon.p[1].x = (uint16)(first->map_x - offset_x);
+        polygon.p[1].y = (uint16)(first->map_y + offset_y);
+        polygon.p[2].x = (uint16)(last->map_x + offset_x);
+        polygon.p[2].y = (uint16)(last->map_y - offset_y);
+        polygon.p[3].x = (uint16)(last->map_x - offset_x);
+        polygon.p[3].y = (uint16)(last->map_y + offset_y);
+        polygon.rgbc.rgbc = 0x28000000 | ((sint32)campaign_progress.stage_bits[character] < (sint32)(1u << index) ? 255 : 0xFF00);
+        DrawPrimNative(&polygon, sizeof(polygon));
     }
-    polygon.tag = polygon.tag & 0x00FFFFFF | 0x05000000;
-    polygon.rgbc.code = 40;
-    for (idx = 0; (sint32)idx < (sint32)campaign_character(character)->stage_count; ++idx)
-    {
-        level = shell_quest_location(character, idx);
-        object = object_create_hierarchy(model_asset, level->model, &object_base_type, 0);
-        XASSERT(idx < 8);
-        objects[idx] = object;
-        initialized_objects = idx + 1;
-        count = campaign_character(character)->stage_count;
-        objects[idx]->pos.x = 0;
-        objects[idx]->pos.y = ((idx * 2 - count + 1) * 3) << 11;
-        objects[idx]->pos.z = 0xFFFF8000;
-        object_update_matrix(objects[idx]);
-        if (idx != 0)
-        {
-            table = campaign_character(character);
-            route = &table->stages[idx];
-            prev_level = shell_location(route[-1].arena);
-            first_x = prev_level->map_x;
-            route = &table->stages[idx];
-            level_idx = route[-1].arena;
-            table = campaign_character(character);
-            prev_level = shell_location(level_idx);
-            first_y = prev_level->map_y;
-            route = &table->stages[idx];
-            level = shell_location(route->arena);
-            last_x = level->map_x;
-            route = &table->stages[idx];
-            level = shell_location(route->arena);
-            last_y = level->map_y;
-            pair[0] = ((uint16)(last_x - first_x));
-            pair[1] = ((uint16)(last_y - first_y));
-            shell_map_normalize_pair(pair, pair);
-            offset_x = pair[1] / 1024;
-            offset_y = pair[0] / 1024;
-            polygon.p[0].x = (uint16)(first_x + offset_x);
-            polygon.p[0].y = (uint16)(first_y - offset_y);
-            polygon.p[1].x = (uint16)(first_x - offset_x);
-            polygon.p[1].y = (uint16)(first_y + offset_y);
-            polygon.p[2].x = (uint16)(last_x + offset_x);
-            polygon.p[2].y = (uint16)(last_y - offset_y);
-            polygon.p[3].x = (uint16)(last_x - offset_x);
-            polygon.p[3].y = (uint16)(last_y + offset_y);
-            flags = campaign_progress.stage_bits[character];
-            polygon.rgbc.rgbc = polygon.rgbc.rgbc & 0xFFFF0000 | ((uint16)((sint32)flags < (sint32)(1u << (idx & 31)) ? 255 : 0xFF00));
-            polygon.rgbc.b = 0;
-            DrawPrimNative(&polygon, sizeof(polygon));
-        }
-    }
-    cursor = object_create_hierarchy(model_asset, 10, &object_base_type, 0);
-    count = campaign_character(character)->stage_count;
-    cursor->pos.x = 0;
-    cursor->pos.y = ((stage * 2 - count + 1) * 3) << 11;
-    cursor->pos.z = 0xFFFF8000;
-    object_update_extent(cursor);
-    marker = object_create_hierarchy(model_asset, 11, &object_base_type, 0);
-    marker->pos.x = 0;
-    marker->pos.y = 0;
-    marker->pos.z = 0;
-    object_update_matrix(marker);
-    object_update_extent(marker);
-frame:
-    video_swap_buffer();
-    if (state == 0)
-    {
-        table = campaign_character(character);
-        route = &table->stages[stage];
-        level = shell_location(route->arena);
-        rect.x = ((uint16)(level->map_x - 16));
-        route = &table->stages[stage];
-        level = shell_location(route->arena);
-        rect.y = ((uint16)(level->map_y - 16));
-        rect.w = 32;
-        rect.h = 32;
-        flags = campaign_progress.stage_bits[character] >> (stage & 31);
-        raw = scr_capture_create(&rect, 16, 16, 0xFFFFFFFF);
-        video_setup_bitmap_draw();
-        vram_blit(saved_rect, shell_selection_layout.campaign_description.x, shell_selection_layout.campaign_description.y);
-        level = shell_quest_location(character, stage);
-        font_draw_aligned(name_font, level->name, &shell_selection_layout.campaign_description, 2, 0, 0);
-        level = shell_quest_location(character, stage);
-        font_draw_aligned(description_font, level->region, &shell_selection_layout.campaign_description, 6, 0, 0);
-        video_draw_solid_rect(&shell_selection_layout.campaign_status, 0);
-        font_draw_aligned(name_font, flags == 0 ? shell_menu_text.quest_status[0] : (flags == 1 ? shell_menu_text.quest_status[1] : ((flags & 1) != 0 ? shell_menu_text.quest_status[2] : shell_menu_text.quest_status[3])), &shell_selection_layout.campaign_status, 2, 0, 0);
-        ++state;
-        marker->rot.y = 0;
-    }
-    if (state == 1)
-    {
-        count = campaign_character(character)->stage_count;
-        pos = cursor->pos.y;
-        val = (((stage * 2 - count + 1) * 3) << 11) - pos;
-        movement = (sint32)val / 16;
-        cursor->pos.y = pos + movement;
-        if (movement == 0)
-            ++state;
-        object_update_matrix(cursor);
-        model_draw_prepare();
-        scr_capture_draw(heading, 0);
-        render_object(cursor);
-        for (idx = 0; (sint32)idx < (sint32)campaign_character(character)->stage_count; ++idx)
-        {
-            flags = campaign_progress.stage_bits[character];
-            val = (sint32)flags < (sint32)(1u << (idx & 31)) ? 0 : 128;
-            SetBackColor(val, val, val);
-            XASSERT(idx < initialized_objects);
-            render_node_tree(objects[idx], &camera_view.view);
-        }
-        DrawOTag(video_state.ordering + 4095);
-        DrawSync(0);
-        result = scr_capture_restore(heading);
-        video_select_buffer(video_state.ot_buffer_idx);
-    }
-    if (state == 1 || state == 2)
-    {
-        marker->rot.y = (uint16)(marker->rot.y + 64);
-        object_update_matrix(marker);
-        scr_capture_draw(raw, 0);
-        render_object(marker);
-        DrawOTag(video_state.ordering + 4095);
-        DrawSync(0);
-        VSync(0);
-        result = scr_capture_restore(raw);
-    }
-    input_poll();
-    SetDispMask(1);
-    input = input_buttons.pad[0];
-    if ((input & 0x58D00000) != 0)
-    {
-        audio_play_effect(1, shell_session.sound_bank, (input & 0x50000000) != 0 ? 9 : 0);
-        scr_capture_draw(raw, 0);
-        result = scr_capture_restore(raw);
-        state = 0;
-        scr_capture_destroy(raw, result);
-        input = input_buttons.pad[0];
-        if ((input & 0x40000000) != 0 && (sint32)stage < (sint32)(campaign_character(character)->stage_count - 1))
-            ++stage;
-        if ((input_buttons.pad[0] & 0x10000000) != 0 && stage != 0)
-            --stage;
-    }
-    SetDispMask(1);
-    if ((input_buttons.pad[0] & 0x08400000) != 0)
-    {
-        flags = campaign_progress.stage_bits[character];
-        bit = 1u << (stage & 31);
-        if ((sint32)flags < bit)
-            audio_start_effect(1, shell_session.sound_bank, 11);
-        if ((input_buttons.pad[0] & 0x08400000) != 0 && campaign_progress.stage_bits[character] >= bit)
-            goto cleanup;
-    }
-    if ((input_buttons.pad[0] & 0x00900000) == 0)
-        goto frame;
-cleanup:
-    input = input_buttons.pad[0];
-    result = audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 7 : 0);
-    result = vram_release(saved_rect, result);
-    result = scr_capture_destroy(heading, result);
-    idx = 0;
-    count = campaign_character(character)->stage_count;
-    result = count;
-    if ((sint32)count > 0)
-    {
-        do
-        {
-            XASSERT(idx < initialized_objects);
-            object_destroy_tree(objects[idx]);
-            count = campaign_character(character)->stage_count;
-            ++idx;
-            result = (sint32)idx < (sint32)count;
-        } while (result != 0);
-    }
-    object_destroy_tree(cursor);
-    object_destroy_tree(marker);
-    res_destroy(model_asset);
-    font_destroy(name_font);
-    font_destroy(description_font);
-    video_select_buffer(video_state.ot_buffer_idx);
+}
+
+static sint32 shell_quest_ui(FONT *title, FONT *footer, FONT *name, FONT *description, uint32 character, uint32 stage)
+{
+    const SHELL_LOCATION *location = shell_quest_location(character, stage);
+    uint32 flags = campaign_progress.stage_bits[character] >> stage;
+    uint32 status = flags == 0 ? 0 : flags == 1 ? 1 : (flags & 1) != 0 ? 2 : 3;
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_quest_routes(character);
+    title->tint.r = 124;
+    title->tint.g = 96;
+    title->tint.b = 0;
+    font_draw_aligned(title, shell_menu_text.quest_title, &shell_selection_layout.campaign_title, 0x444A, 0, 0);
+    shell_draw_footer_font(footer, 4, shell_footer_menu);
+    font_draw_aligned(name, location->name, &shell_selection_layout.campaign_description, 2, 0, 0);
+    font_draw_aligned(description, location->region, &shell_selection_layout.campaign_description, 6, 0, 0);
+    video_draw_solid_rect(&shell_selection_layout.campaign_status, 0);
+    font_draw_aligned(name, shell_menu_text.quest_status[status], &shell_selection_layout.campaign_status, 2, 0, 0);
+    return hd_menu_ui_end();
+}
+
+static sint32 shell_quest_capture(OBJECT *cursor, OBJECT *lit, OBJECT *dark, OBJECT *marker, uint64 epoch, sint32 reset)
+{
+    return (!hd_menu_active() || hd_menu_prepare_native()) && hd_object_capture(cursor, epoch, reset) && hd_object_capture(lit, epoch, reset) && hd_object_capture(dark, epoch, reset) && hd_object_capture(marker, epoch, reset);
+}
+
+static uint32 shell_quest_commit(uint32 character, uint32 stage)
+{
+    const CAMPAIGN_STAGE *rec;
+    uint32 slot, idx, val;
     match_state.campaign_stage = stage;
     slot = 0;
     idx = 0;
@@ -2546,7 +2401,185 @@ cleanup:
     return campaign_stage(character, stage)->arena;
 }
 
-static VRAM_NODE *options_heading;
+uint32 shell_select_quest(uint32 character)
+{
+    RESOURCE_DATA data, image;
+    RESOURCE *asset;
+    uint8 *bitmap_data;
+    uint32 bitmap_bytes, count, flags, index, input = 0, stage, shown, state = 0, due, step;
+    uint64 epoch = 0, field;
+    uint16 dimensions[2];
+    FONT *title, *footer, *name, *description;
+    OBJECT *cursor, *lit, *dark, *marker, *object;
+    HD_CLOCK clock;
+    MATRIX matrix;
+    PSX_RECT background, rectangle;
+    sint32 dirty = 1, reset, movement, finished = 0;
+    float fraction;
+    FUNCTION_MARKER(0x00003544, "SHELL.DLL");
+    XASSERT(character < 12);
+    if (campaign_progress.stage_bits[character] == 0)
+        campaign_progress.stage_bits[character] = 1;
+    flags = campaign_progress.stage_bits[character];
+    count = campaign_character(character)->stage_count;
+    XASSERT(count > 0 && count <= 8);
+    stage = shown = shell_quest_initial_stage(flags, count);
+    data.data = asset_read_file("Shell\\Locatns.BIN", &data.bytes);
+    XASSERT(data.data != NULL);
+    asset = res_create_bin(data);
+    bitmap_data = asset_read_file("Shell\\Map.bsd", &bitmap_bytes);
+    XASSERT(bitmap_data != NULL && bitmap_bytes >= 16);
+    transition_stop(0);
+    gpu_frame_begin();
+    SetDispMask(0);
+    video_setup_bitmap_disp(0);
+    for (index = 0; index < asset->material_count; ++index)
+    {
+        image = asset->material_images[index];
+        XASSERT(image.bytes >= 8);
+        memcpy(&flags, image.data + 4, sizeof(flags));
+        flags |= 16;
+        memcpy(image.data + 4, &flags, sizeof(flags));
+    }
+    res_cache_materials(asset);
+    title = shell_font_create(SHELL_FONT_TITLE, 1);
+    footer = shell_font_create(SHELL_FONT_MENU, 1);
+    name = shell_font_create(SHELL_FONT_MENU, 0);
+    description = shell_font_create(SHELL_FONT_DETAIL, 0);
+    gpu_frame_end();
+    memcpy(dimensions, bitmap_data, sizeof(dimensions));
+    background = (PSX_RECT){0, 0, dimensions[0], dimensions[1]};
+    if (title == NULL || footer == NULL || name == NULL || description == NULL || !hd_menu_begin(NULL, 0) || !hd_menu_layer(0, bitmap_data + 4, bitmap_bytes - 4, &background))
+        XASSERT(0);
+    free(bitmap_data);
+    matrix_set_identity(&matrix);
+    set_model_pos(matrix.t, &shell_scene.map_camera);
+    lighting_clear_color();
+    lighting_set(1, shell_scene.campaign_light.v, 0xFFFFFF);
+    camera_set(&matrix, 512);
+    model_draw_prepare();
+    lit = object_allocate(&object_base_type);
+    dark = object_allocate(&object_base_type);
+    for (index = 0; index < count; ++index)
+    {
+        const SHELL_LOCATION *location = shell_quest_location(character, index);
+        object = object_create_hierarchy(asset, location->model, &object_base_type, 0);
+        object->pos.x = 0;
+        object->pos.y = ((sint32)index * 2 - (sint32)count + 1) * 6144;
+        object->pos.z = -32768;
+        object_update_matrix(object);
+        object_append_child(campaign_progress.stage_bits[character] >= (1u << index) ? lit : dark, object);
+    }
+    object_update_matrix(lit);
+    object_update_matrix(dark);
+    cursor = object_create_hierarchy(asset, 10, &object_base_type, 0);
+    cursor->pos.x = 0;
+    cursor->pos.y = ((sint32)stage * 2 - (sint32)count + 1) * 6144;
+    cursor->pos.z = -32768;
+    object_update_matrix(cursor);
+    object_update_extent(cursor);
+    marker = object_create_hierarchy(asset, 11, &object_base_type, 0);
+    memset(marker->pos.v, 0, sizeof(marker->pos.v));
+    object_update_matrix(marker);
+    object_update_extent(marker);
+    rectangle = (PSX_RECT){shell_quest_location(character, stage)->map_x - 16, shell_quest_location(character, stage)->map_y - 16, 32, 32};
+    if (!hd_menu_preview(0, cursor, &shell_selection_layout.campaign_preview, 120, 144) || !hd_menu_preview(1, lit, &shell_selection_layout.campaign_preview, 120, 144) || !hd_menu_preview_nodes(1, 128) || !hd_menu_preview(2, dark, &shell_selection_layout.campaign_preview, 120, 144) || !hd_menu_preview_nodes(2, 0) || !hd_menu_preview(3, marker, &rectangle, 16, 16) || !hd_menu_preview_layer(0, 2) || !shell_quest_ui(title, footer, name, description, character, shown) || !shell_quest_capture(cursor, lit, dark, marker, ++epoch, 1))
+        XASSERT(0);
+    hd_menu_preview_background(0, 1, 0);
+    hd_clock_reset(&clock, xport_frame(), 1);
+    SetDispMask(1);
+    for (;;)
+    {
+        xport_poll();
+        if (hd_menu_mode())
+        {
+            hd_clock_reset(&clock, xport_frame(), 1);
+            if (!shell_quest_capture(cursor, lit, dark, marker, ++epoch, 1))
+                XASSERT(0);
+            dirty = 1;
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset && !shell_quest_capture(cursor, lit, dark, marker, ++epoch, 1))
+            XASSERT(0);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            if (state == 0)
+            {
+                const SHELL_LOCATION *location = shell_quest_location(character, stage);
+                shown = stage;
+                rectangle = (PSX_RECT){location->map_x - 16, location->map_y - 16, 32, 32};
+                if (!hd_menu_preview(3, marker, &rectangle, 16, 16))
+                    XASSERT(0);
+                marker->rot.y = 0;
+                state = 1;
+            }
+            if (state == 1)
+            {
+                sint32 target = ((sint32)stage * 2 - (sint32)count + 1) * 6144;
+                movement = (target - cursor->pos.y) / 16;
+                cursor->pos.y += movement;
+                if (movement == 0)
+                    state = 2;
+                object_update_matrix(cursor);
+            }
+            marker->rot.y += 64;
+            object_update_matrix(marker);
+            if (!shell_quest_capture(cursor, lit, dark, marker, ++epoch, 0))
+                XASSERT(0);
+            input_poll();
+            input = input_buttons.pad[0];
+            dirty = 1;
+            if ((input & 0x58D00000) != 0)
+            {
+                audio_play_effect(1, shell_session.sound_bank, (input & 0x50000000) != 0 ? 9 : 0);
+                state = 0;
+                if ((input & 0x40000000) != 0 && stage < count - 1)
+                    ++stage;
+                if ((input & 0x10000000) != 0 && stage != 0)
+                    --stage;
+            }
+            if ((input & 0x08400000) != 0)
+            {
+                flags = campaign_progress.stage_bits[character];
+                if (flags < (1u << stage))
+                    audio_start_effect(1, shell_session.sound_bank, 11);
+                else
+                    finished = 1;
+            }
+            if ((input & 0x00900000) != 0)
+                finished = 1;
+            if (finished || (input & 0x58D00000) != 0)
+                break;
+        }
+        if (dirty)
+        {
+            if (!shell_quest_ui(title, footer, name, description, character, shown) || (!hd_menu_active() && !hd_menu_og_frame()))
+                XASSERT(0);
+            dirty = 0;
+        }
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            XASSERT(0);
+        if (finished)
+            break;
+    }
+    audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 7 : 0);
+    if (!hd_menu_transition_source())
+        XASSERT(0);
+    hd_menu_end();
+    object_destroy_tree(lit);
+    object_destroy_tree(dark);
+    object_destroy_tree(cursor);
+    object_destroy_tree(marker);
+    res_destroy(asset);
+    font_destroy(title);
+    font_destroy(footer);
+    font_destroy(name);
+    font_destroy(description);
+    video_select_buffer(video_state.ot_buffer_idx);
+    return shell_quest_commit(character, stage);
+}
 
 /* Host rectangle closure for the original immediate TILE operation */
 
@@ -2556,24 +2589,12 @@ static void shell_show_audio(uint32 active);
 static uint32 shell_show_pad(uint32 active, uint32 player);
 static sint32 shell_show_profile(uint32 mode);
 
-static void shell_restore_footer(uint32 count, const uint8 *const *text)
-{
-    PSX_RECT rect = {224, 420, 416, 60};
-    FUNCTION_MARKER(0x00007470, "SHELL.DLL");
-    video_setup_bitmap_draw();
-    vram_blit(options_heading, 0, 442 - ((uint32)shell_session.fonts[SHELL_FONT_MENU].glyph_height >> 1));
-    video_draw_solid_rect(&rect, 0);
-    shell_draw_footer(count, text);
-}
-
 /* Replace only the card row with direct Save and Load actions */
-static void shell_draw_options(uint32 active, uint32 sel)
+static void shell_draw_options_font(FONT *font, uint32 active, uint32 sel)
 {
-    FONT *font;
     uint32 height, idx;
     const uint8 *text;
     PSX_RECT row, cursor;
-    font = shell_font_create(SHELL_FONT_MENU, 1);
     height = font->glyph_height + 2;
     row.x = 32;
     row.y = 128;
@@ -2583,7 +2604,6 @@ static void shell_draw_options(uint32 active, uint32 sel)
     cursor.y = (sint16)(128 + sel * height);
     cursor.w = 16;
     cursor.h = (sint16)height;
-    video_setup_bitmap_draw();
     for (idx = 0; idx < 9; ++idx)
     {
         font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (active != 0 ? 0x576044 : (idx == sel ? 0x808080 : 0x607C));
@@ -2598,39 +2618,192 @@ static void shell_draw_options(uint32 active, uint32 sel)
         font->tint.b = 128;
     }
     font_draw_aligned(font, shell_options_cursor, &cursor, 8, 0, sel);
-    font_destroy(font);
+}
+
+typedef struct SHELL_OPTIONS_PANEL
+{
+    FONT *font, *title;
+    SCREEN_CAPTURE *capture;
+    HD_CLOCK clock;
+    uint64 epoch;
+    sint32 dirty, frame_open;
+} SHELL_OPTIONS_PANEL;
+
+static sint32 shell_options_panel_begin(SHELL_OPTIONS_PANEL *panel, const PSX_RECT *rectangle, sint32 center_y)
+{
+    SHELL_OPTIONS_RESOURCES *res = &shell_session.options_res;
+    const PSX_RECT background = {0, 0, 224, 480};
+    uint16 dimensions[2];
+    memset(panel, 0, sizeof(*panel));
+    XASSERT(res->background != NULL && res->background_bytes >= 16);
+    memcpy(dimensions, res->background, sizeof(dimensions));
+    XASSERT(dimensions[0] == 224 && dimensions[1] == 480);
+    if (!hd_menu_begin(NULL, 0) || !hd_menu_layer(0, res->background + 4, res->background_bytes - 4, &background))
+        return 0;
+    if (rectangle != NULL)
+    {
+        panel->capture = scr_capture_create(rectangle, 184, (uint32)center_y, 0);
+        if (panel->capture == NULL)
+            return 0;
+    }
+    panel->dirty = 1;
+    hd_clock_reset(&panel->clock, xport_frame(), 1);
+    return 1;
+}
+
+static sint32 shell_options_panel_fonts(SHELL_OPTIONS_PANEL *panel)
+{
+    panel->font = shell_font_create(SHELL_FONT_MENU, 1);
+    panel->title = shell_font_create(SHELL_FONT_TITLE, 1);
+    if (panel->font == NULL || panel->title == NULL)
+        return 0;
+    panel->title->tint.r = 50;
+    panel->title->tint.g = 115;
+    panel->title->tint.b = 100;
+    return 1;
+}
+
+static sint32 shell_options_panel_ui(SHELL_OPTIONS_PANEL *panel, uint32 selection, uint32 active, const uint8 *title)
+{
+    const PSX_RECT area = {224, 48, 416, 372};
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_draw_footer_font(panel->font, 4, shell_footer_menu);
+    shell_draw_options_font(panel->font, active, selection);
+    video_draw_solid_rect(&area, 0);
+    font_draw_aligned(panel->title, title, &shell_options_layout.title, 2, 0, 0);
+    panel->dirty = 1;
+    return 1;
+}
+
+static sint32 shell_options_panel_capture(SHELL_OPTIONS_PANEL *panel, OBJECT *first, OBJECT *second, sint32 reset)
+{
+    ++panel->epoch;
+    panel->dirty = 1;
+    return (!hd_menu_active() || hd_menu_prepare_native()) && hd_object_capture(first, panel->epoch, reset) && hd_object_capture(second, panel->epoch, reset);
+}
+
+static sint32 shell_options_panel_due(SHELL_OPTIONS_PANEL *panel, OBJECT *first, OBJECT *second, uint32 *due)
+{
+    sint32 reset;
+    xport_poll();
+    if (hd_menu_mode())
+    {
+        hd_clock_reset(&panel->clock, xport_frame(), 1);
+        if (!shell_options_panel_capture(panel, first, second, 1))
+            return 0;
+    }
+    *due = hd_clock_due(&panel->clock, xport_frame(), &reset);
+    if (reset && !shell_options_panel_capture(panel, first, second, 1))
+        return 0;
+    gpu_frame_begin();
+    panel->frame_open = 1;
+    return 1;
+}
+
+static sint32 shell_options_panel_present(SHELL_OPTIONS_PANEL *panel)
+{
+    uint64 field;
+    float fraction;
+    if (panel->dirty && !hd_menu_active())
+    {
+        if (!hd_menu_og_frame())
+            return 0;
+        panel->dirty = 0;
+    }
+    if (panel->frame_open)
+    {
+        gpu_frame_end();
+        panel->frame_open = 0;
+    }
+    fraction = xport_frame_fract(&field);
+    return hd_menu_present(hd_clock_phase(&panel->clock, field, fraction));
+}
+
+static void shell_options_panel_end(SHELL_OPTIONS_PANEL *panel)
+{
+    if (panel->frame_open)
+        gpu_frame_end();
+    hd_menu_end();
+    if (panel->font != NULL)
+        font_destroy(panel->font);
+    if (panel->title != NULL)
+        font_destroy(panel->title);
+    if (panel->capture != NULL)
+        scr_capture_destroy(panel->capture, 0);
 }
 
 /* Save actions need one new press and never enter card or slot selection */
 static void shell_profile_file_action(uint32 load)
 {
-    uint32 input;
-    sint32 result;
+    const PSX_RECT area = {224, 48, 416, 372};
+    SHELL_OPTIONS_PANEL panel = {0};
+    uint32 input, due, step;
+    sint32 result, finish = 0;
+    if (!shell_options_panel_begin(&panel, NULL, 0))
+        goto failed;
+    panel.font = shell_font_create(SHELL_FONT_MENU, 1);
+    if (panel.font == NULL || !hd_menu_ui_begin())
+        goto failed;
+    shell_draw_footer_font(panel.font, 4, shell_footer_menu);
+    shell_draw_options_font(panel.font, 0, load ? 8 : 1);
+    video_draw_solid_rect(&area, 0);
+    if (!hd_menu_ui_end())
+        goto failed;
+    hd_clock_reset(&panel.clock, xport_frame(), 1);
     for (;;)
     {
-        video_swap_buffer();
-        DrawOTag(video_state.ordering + 4095);
-        VSync(0);
-        DrawSync(0);
-        input_poll();
-        input = input_buttons.pad[0] | input_buttons.pad[1];
-        if ((input & 0x00400000) != 0)
+        if (!shell_options_panel_due(&panel, NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            result = load != 0 ? profile_load() : profile_save();
-            if (load != 0 && result > 0)
+            hd_clock_step(&panel.clock);
+            input_poll();
+            input = input_buttons.pad[0] | input_buttons.pad[1];
+            if ((input & 0x00400000) != 0)
             {
-                shell_session.locked_characters = game_shell_locked_characters();
-                options_apply_video();
+                result = load != 0 ? profile_load() : profile_save();
+                if (load != 0 && result > 0)
+                {
+                    shell_session.locked_characters = game_shell_locked_characters();
+                    options_apply_video();
+                }
+            }
+            if ((input & 0x50900000) != 0)
+            {
+                finish = 1;
+                break;
             }
         }
-        if ((input & 0x50900000) != 0)
-            return;
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
+            break;
+    }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(&panel);
+}
+
+static void shell_options_packing_release(VRAM_NODE *packing[10])
+{
+    uint32 idx;
+    for (idx = 0; idx < 10; ++idx)
+    {
+        if (packing[idx] != NULL)
+        {
+            vram_release(packing[idx], 0);
+            packing[idx] = NULL;
+        }
     }
 }
 
 void shell_show_options(void)
 {
-    PSX_RECT row_area = shell_options_layout.cursor_strip;
     RESOURCE_DATA asset, anim;
     RESOURCE *object;
     uint32 idx, offsets[20], offset;
@@ -2638,15 +2811,11 @@ void shell_show_options(void)
     uint16 pal_color;
     TIM_IMAGE options_image;
     SHELL_OPTIONS_RESOURCES *res = &shell_session.options_res;
-    uint32 sel = 0;
-    uint32 height;
-    VRAM_NODE *rows[9];
-    uint32 input;
-    uint32 x, y, width;
-    sint32 result;
+    VRAM_NODE *packing[10] = {0};
+    uint32 sel = 0, height, input;
+    sint32 result, reset = 1;
     MATRIX matrix;
     VECTOR translation;
-    PSX_RECT rect;
     FUNCTION_MARKER(0x0000C1C4, "SHELL.DLL");
     asset.data = asset_read_file("Shell\\Options.BIN", &asset.bytes);
     XASSERT(asset.data != NULL);
@@ -2681,345 +2850,381 @@ void shell_show_options(void)
     res->background_bytes = res->bytes - offsets[19];
     for (;;)
     {
-        /* keep the menu track across options transitions */
-        /* (void)audio_play_music(0); */
-        transition_stop(0);
-        SetDispMask(0);
-        video_setup_bitmap_disp(1);
-        shell_clear_scr();
-        lighting_clear_color();
-        lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
-        lighting_set(1, shell_scene.options_fill_light.v, 0x404080);
-        matrix_set_identity(&matrix);
-        translation.vx = shell_scene.selection_camera.vx;
-        translation.vy = shell_scene.selection_camera.vy;
-        translation.vz = shell_scene.selection_camera.vz;
-        TransMatrix(&matrix, &translation);
-        camera_set(&matrix, 512);
-        model_draw_prepare();
-        video_setup_bitmap_draw();
-        bitmap_draw_img(res->background, res->background_bytes, 0, 0, NULL, 0);
-        height = shell_session.fonts[SHELL_FONT_MENU].glyph_height;
-        options_heading = vram_save_region(0, 442 - (height >> 1), 224, height);
-        row_area.h = ((uint16)(9 * (shell_session.fonts[SHELL_FONT_MENU].glyph_height + 2)));
-        for (idx = 0; idx < 9; ++idx)
+        gpu_frame_begin();
+        if (reset)
         {
+            shell_options_packing_release(packing);
+            transition_stop(0);
+            SetDispMask(0);
+            video_setup_bitmap_disp(1);
+            shell_clear_scr();
+            lighting_clear_color();
+            lighting_set(0, shell_scene.key_light.v, 0xFFFFFF);
+            lighting_set(1, shell_scene.options_fill_light.v, 0x404080);
+            matrix_set_identity(&matrix);
+            translation.vx = shell_scene.selection_camera.vx;
+            translation.vy = shell_scene.selection_camera.vy;
+            translation.vz = shell_scene.selection_camera.vz;
+            TransMatrix(&matrix, &translation);
+            camera_set(&matrix, 512);
+            model_draw_prepare();
+            /* retain source material packing without storing framebuffer pixels */
             height = shell_session.fonts[SHELL_FONT_MENU].glyph_height;
-            x = row_area.x;
-            y = row_area.y;
-            width = row_area.w;
-            rows[idx] = vram_save_region(x, y + idx * (height + 2), width, height);
+            packing[0] = vram_allocate(224, height, 1, 1, 1, 1);
+            for (idx = 0; idx < 9; ++idx)
+            {
+                packing[idx + 1] = vram_allocate(shell_options_layout.cursor_strip.w, height, 1, 1, 1, 1);
+            }
+            reset = 0;
         }
-        for (;;)
+        res_clear_materials(shell_session.options_model);
+        SetDispMask(1);
+        gpu_frame_end();
+        result = 0;
+        switch (shell_option_items[sel].action)
         {
-            shell_restore_footer(4, shell_footer_menu);
-            shell_draw_options(0, sel);
-            res_clear_materials(shell_session.options_model);
-            rect.x = 224;
-            rect.y = 48;
-            rect.w = 416;
-            rect.h = 372;
-            video_draw_solid_rect(&rect, 0);
-            SetDispMask(1);
-            result = 0;
-            switch (shell_option_items[sel].action)
-            {
-                case SHELL_OPTION_PROFILE:
-                    result = shell_show_profile(0);
-                    break;
-                case SHELL_OPTION_SAVE:
-                    shell_profile_file_action(0);
-                    break;
-                case SHELL_OPTION_DIFFICULTY:
-                    shell_show_difficulty(0);
-                    break;
-                case SHELL_OPTION_CONTROLLER_1:
-                    shell_show_pad(0, 0);
-                    break;
-                case SHELL_OPTION_CONTROLLER_2:
-                    shell_show_pad(0, 1);
-                    break;
-                case SHELL_OPTION_AUDIO:
-                    shell_show_audio(0);
-                    break;
-                case SHELL_OPTION_SCREEN:
-                    shell_show_scr_offset(0);
-                    break;
-                case SHELL_OPTION_CREDITS:
-                    result = shell_show_credits();
-                    /* credits owns its soundtrack until the player closes */
-                    audio_play_music(0);
-                    break;
-                case SHELL_OPTION_LOAD:
-                    shell_profile_file_action(1);
-                    break;
-                default:
-
-                    XASSERT(0);
-            }
-            if (result < 0)
-            {
-                vram_release(rows[8], 0);
+            case SHELL_OPTION_PROFILE:
+                result = shell_show_profile(0);
                 break;
-            }
-            input = input_buttons.pad[0] | input_buttons.pad[1];
-            video_setup_bitmap_draw();
-            vram_blit(rows[sel], row_area.x, row_area.y + sel * (shell_session.fonts[SHELL_FONT_MENU].glyph_height + 2));
-            if ((input & 0x10000000) != 0 && sel > 0)
-                --sel;
-            if ((input & 0x40000000) != 0 && sel < 8)
-                ++sel;
-            if ((input & 0x900000) != 0)
-            {
-                for (idx = 0; idx < 9; ++idx)
-                {
-                    vram_release(rows[idx], 0);
-                }
-                vram_release(options_heading, 0);
-                options_heading = NULL;
-                res_destroy(shell_session.options_model);
-                free(res->data);
-                tex_forget_src();
-                shell_session.options_model = 0;
-                memset(res, 0, sizeof(*res));
-                return;
-            }
+            case SHELL_OPTION_SAVE:
+                shell_profile_file_action(0);
+                break;
+            case SHELL_OPTION_DIFFICULTY:
+                shell_show_difficulty(0);
+                break;
+            case SHELL_OPTION_CONTROLLER_1:
+                shell_show_pad(0, 0);
+                break;
+            case SHELL_OPTION_CONTROLLER_2:
+                shell_show_pad(0, 1);
+                break;
+            case SHELL_OPTION_AUDIO:
+                shell_show_audio(0);
+                break;
+            case SHELL_OPTION_SCREEN:
+                shell_show_scr_offset(0);
+                break;
+            case SHELL_OPTION_CREDITS:
+                result = shell_show_credits();
+                /* credits owns its soundtrack until the player closes */
+                audio_play_music(0);
+                break;
+            case SHELL_OPTION_LOAD:
+                shell_profile_file_action(1);
+                break;
+            default:
+
+                XASSERT(0);
         }
+        if (result < 0)
+        {
+            reset = 1;
+            continue;
+        }
+        input = input_buttons.pad[0] | input_buttons.pad[1];
+        if ((input & 0x10000000) != 0 && sel > 0)
+            --sel;
+        if ((input & 0x40000000) != 0 && sel < 8)
+            ++sel;
+        if ((input & 0x900000) != 0)
+            break;
     }
+    shell_options_packing_release(packing);
+    res_destroy(shell_session.options_model);
+    free(res->data);
+    tex_forget_src();
+    shell_session.options_model = NULL;
+    memset(res, 0, sizeof(*res));
+}
+
+static sint32 shell_difficulty_ui(SHELL_OPTIONS_PANEL *panel, FONT *font, uint32 active)
+{
+    if (!shell_options_panel_ui(panel, 2, active, shell_settings_text.difficulty_title))
+        return 0;
+    font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (active != 0 ? 0x808080 : 0x404040);
+    video_draw_solid_rect(&shell_options_layout.difficulty_val, 0);
+    font_draw_aligned(font, shell_settings_text.difficulty[game_options.difficulty], &shell_options_layout.difficulty_val, 10, 0, 0);
+    if (active != 0)
+    {
+        font->tint.r = 0;
+        font->tint.g = 128;
+        font->tint.b = 0;
+        font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.difficulty_val, 8, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.difficulty_val, 9, 0, 0);
+    }
+    return hd_menu_ui_end();
 }
 
 static uint32 shell_show_difficulty(uint32 active)
 {
-    SCREEN_CAPTURE *handle;
-    uint32 saved;
-    VRAM_NODE *allocation;
-    FONT *font;
-    OBJECT *model0, *model1;
-    sint32 y;
-    sint32 z;
-    uint32 desired;
-    uint32 angle;
-    uint32 tick;
-    uint32 input;
-    uint32 val;
-    uint32 result;
+    SHELL_OPTIONS_PANEL panel = {0};
+    FONT *font = NULL;
+    VRAM_NODE *packing = NULL;
+    OBJECT *model0 = NULL, *model1 = NULL;
+    uint32 saved = game_options.difficulty, desired, angle, tick, input, val, due, step;
+    sint32 ui_dirty = 0, finish = 0, ready = 0, seed;
     FUNCTION_MARKER(0x00008348, "SHELL.DLL");
-    XASSERT(game_options.difficulty < 3u);
-    handle = scr_capture_create(&shell_options_layout.difficulty_capture, 184, 24, 0);
-    saved = game_options.difficulty;
-    allocation = vram_allocate(16, 8, 1, 1, 1, 1);
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 50;
-    font->tint.g = 115;
-    font->tint.b = 100;
-    font_draw_aligned(font, shell_settings_text.difficulty_title, &shell_options_layout.title, 2, 0, 0);
-    font_destroy(font);
+    XASSERT(game_options.difficulty < 3);
+    if (!shell_options_panel_begin(&panel, &shell_options_layout.difficulty_capture, 24))
+        goto failed;
+    /* retain the source packing lease before material placement */
+    packing = vram_allocate(16, 8, 1, 1, 1, 1);
+    if (packing == NULL)
+        goto failed;
     model0 = object_create_hierarchy(shell_session.options_model, 0, &object_base_type, 0);
+    model1 = object_create_hierarchy(shell_session.options_model, 1, &object_base_type, 8);
+    if (model0 == NULL || model1 == NULL || !shell_options_panel_fonts(&panel))
+        goto failed;
+    font = panel.font;
     model0->model->render_flags = 64;
-    y = shell_scene.marker_origin.vy;
-    z = shell_scene.marker_origin.vz;
-    model0->pos.x = shell_scene.marker_origin.vx;
-    model0->pos.y = y;
-    model0->pos.z = z;
+    set_model_pos(model0->pos.v, &shell_scene.marker_origin);
     object_update_extent(model0);
     object_update_matrix(model0);
-    model1 = object_create_hierarchy(shell_session.options_model, 1, &object_base_type, 8);
     desired = ((uint32)(sint8)game_options.difficulty << 12) / 3;
-    y = shell_scene.marker_origin.vy;
-    z = shell_scene.marker_origin.vz;
-    model1->pos.x = shell_scene.marker_origin.vx;
-    model1->pos.y = y;
-    model1->pos.z = z;
+    set_model_pos(model1->pos.v, &shell_scene.marker_origin);
     model1->rot.y = (uint16)desired;
     object_update_extent(model1);
-    font = shell_font_create(SHELL_FONT_MENU, 1);
+    object_update_matrix(model1);
+    if (!shell_difficulty_ui(&panel, font, active) || !shell_options_panel_capture(&panel, NULL, NULL, 1))
+        goto failed;
+    hd_clock_reset(&panel.clock, xport_frame(), 1);
     for (;;)
     {
-        font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (active != 0 ? 0x808080 : 0x404040);
-        video_draw_solid_rect(&shell_options_layout.difficulty_val, 0);
-        val = ((sint8)game_options.difficulty);
-        font_draw_aligned(font, shell_settings_text.difficulty[val], &shell_options_layout.difficulty_val, 10, 0, 0);
-        if (active != 0)
+        if (!shell_options_panel_due(&panel, ready ? model1 : NULL, ready ? model0 : NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            font->tint.r = 0;
-            font->tint.g = 128;
-            font->tint.b = 0;
-            font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.difficulty_val, 8, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.difficulty_val, 9, 0, 0);
-        }
-        do
-        {
+            hd_clock_step(&panel.clock);
+            if (ui_dirty)
+            {
+                if (!shell_difficulty_ui(&panel, font, active))
+                    goto failed;
+                ui_dirty = 0;
+            }
             angle = (uint16)model1->rot.y;
             model1->rot.y = (uint16)(angle + ((sint16)((((uint32)(sint8)game_options.difficulty << 12) / 3 - angle) << 4)) / 256);
-            video_swap_buffer();
             tick = game_clock.anim_tick;
-            game_clock.anim_tick = ((uint16)(tick + 1));
-            object_animate_tree(model1, ((sint16)tick));
+            game_clock.anim_tick = (uint16)(tick + 1);
+            object_animate_tree(model1, (sint16)tick);
             object_update_matrix(model1);
-            scr_capture_draw(handle, 0);
-            render_object(model1);
-            render_object(model0);
-            DrawOTag(video_state.ordering + 4095);
-            VSync(0);
-            DrawSync(0);
-            scr_capture_restore(handle);
+            seed = !ready;
+            if (!ready)
+            {
+                if (!hd_menu_preview(0, model1, &shell_options_layout.difficulty_capture, 184, 24) || !hd_menu_preview(1, model0, &shell_options_layout.difficulty_capture, 184, 24))
+                    goto failed;
+                hd_menu_preview_background(0, 1, 0);
+                if (!hd_menu_preview_surface(0, &panel.capture->saved->area) || !hd_menu_preview_surface(1, &panel.capture->saved->area))
+                    goto failed;
+                ready = 1;
+            }
+            if (!shell_options_panel_capture(&panel, model1, model0, seed))
+                goto failed;
             input_poll();
             input = input_buttons.pad[0] | input_buttons.pad[1];
-        } while ((input & (active != 0 ? 0xA8D00000 : 0x58D00000)) == 0);
-        video_setup_bitmap_draw();
-        if (active != 0)
-        {
-            audio_play_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8400000) != 0 ? 8 : 9)));
-            if ((sint32)input < 0)
-                game_options.difficulty = ((uint8)(game_options.difficulty - 1));
-            if ((input & 0x20000000) != 0)
-                game_options.difficulty = ((uint8)(game_options.difficulty + 1));
-            if ((input & 0x900000) != 0)
-                game_options.difficulty = ((uint8)saved);
-            if ((input & 0x8500000) != 0)
+            if ((input & (active != 0 ? 0xA8D00000 : 0x58D00000)) == 0)
+                continue;
+            ui_dirty = 1;
+            if (active != 0)
             {
-                active = 0;
-                shell_restore_footer(4, shell_footer_menu);
-                shell_draw_options(0, 2);
+                audio_play_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8400000) != 0 ? 8 : 9)));
+                if ((sint32)input < 0)
+                    game_options.difficulty = ((uint8)(game_options.difficulty - 1));
+                if ((input & 0x20000000) != 0)
+                    game_options.difficulty = ((uint8)(game_options.difficulty + 1));
+                if ((input & 0x900000) != 0)
+                    game_options.difficulty = ((uint8)saved);
+                if ((input & 0x8500000) != 0)
+                {
+                    active = 0;
+                }
+                val = (((sint8)game_options.difficulty) + 3u) % 3;
+                game_options.difficulty = ((uint8)val);
             }
-            val = (((sint8)game_options.difficulty) + 3u) % 3;
-            game_options.difficulty = ((uint8)val);
-        }
-        else
-        {
-            audio_start_effect(1, shell_session.sound_bank, (input & 0x8500000) != 0 ? 8 : 0);
-            if ((input & 0x50100000) != 0)
+            else
             {
-                val = 0x08400000;
+                audio_start_effect(1, shell_session.sound_bank, (input & 0x8500000) != 0 ? 8 : 0);
+                if ((input & 0x50100000) != 0)
+                {
+                    finish = 1;
+                    break;
+                }
+                if ((input & 0x8400000) != 0)
+                {
+                    active = 1;
+                }
+            }
+            if ((input & 0x800000) != 0)
+            {
+                finish = 1;
                 break;
             }
-            if ((input & 0x8400000) != 0)
-            {
-                active = 1;
-                shell_draw_options(1, 2);
-            }
-        }
-        if ((input & 0x800000) != 0)
-        {
-            val = 0x00800000;
+
             break;
         }
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
+            break;
     }
-    result = scr_capture_destroy(handle, val);
-    object_destroy_tree(model0);
-    object_destroy_tree(model1);
-    result = font_destroy(font);
-    return vram_release(allocation, result);
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(&panel);
+    if (model0 != NULL)
+        object_destroy_tree(model0);
+    if (model1 != NULL)
+        object_destroy_tree(model1);
+    if (packing != NULL)
+        vram_release(packing, 0);
+    return 0;
+}
+
+static sint32 shell_screen_ui(SHELL_OPTIONS_PANEL *panel, FONT *font, uint32 active)
+{
+    if (!shell_options_panel_ui(panel, 6, active, shell_settings_text.scr_title))
+        return 0;
+    if (active != 0)
+    {
+        font->tint.r = 128;
+        font->tint.g = 128;
+        font->tint.b = 128;
+        font_draw_aligned(font, shell_menu_text.scr_notice, &shell_options_layout.scr_offset_notice, 2, 0, 0);
+    }
+    return hd_menu_ui_end();
 }
 
 static void shell_show_scr_offset(uint32 active)
 {
-    SCREEN_CAPTURE *handle;
-    OBJECT *object;
-    FONT *font;
-    uint32 saved_x;
-    uint32 saved_y;
-    sint32 y;
-    sint32 z;
-    uint32 tick, input, raw, result;
+    SHELL_OPTIONS_PANEL panel = {0};
+    OBJECT *object = NULL;
+    FONT *font = NULL;
+    uint32 saved_x = (uint8)game_options.scr_x, saved_y = (uint8)game_options.scr_y;
+    uint32 tick, input = 0, raw, due, step;
+    sint32 ui_dirty = 0, finish = 0, ready = 0, seed;
     FUNCTION_MARKER(0x0000A0D4, "SHELL.DLL");
-    handle = scr_capture_create(&shell_options_layout.scr_offset_capture, 184, 0xFFFFFFEC, 0);
+    if (!shell_options_panel_begin(&panel, &shell_options_layout.scr_offset_capture, -20))
+        goto failed;
     object = object_create_hierarchy(shell_session.options_model, 5, &object_base_type, 8);
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    saved_x = (uint8)game_options.scr_x;
-    saved_y = (uint8)game_options.scr_y;
-    y = shell_scene.scr_origin.vy;
-    z = shell_scene.scr_origin.vz;
-    object->pos.x = shell_scene.scr_origin.vx;
-    object->pos.y = y;
-    object->pos.z = z;
+    if (object == NULL || !shell_options_panel_fonts(&panel))
+        goto failed;
+    font = panel.font;
+    set_model_pos(object->pos.v, &shell_scene.scr_origin);
     object_update_extent(object);
-    font->tint.r = 50;
-    font->tint.g = 115;
-    font->tint.b = 100;
-    font_draw_aligned(font, shell_settings_text.scr_title, &shell_options_layout.title, 2, 0, 0);
-    font_destroy(font);
+    object_update_matrix(object);
+    if (!shell_screen_ui(&panel, font, active) || !shell_options_panel_capture(&panel, NULL, NULL, 1))
+        goto failed;
+    hd_clock_reset(&panel.clock, xport_frame(), 1);
     for (;;)
     {
-        video_swap_buffer();
-        tick = game_clock.anim_tick;
-        game_clock.anim_tick = ((uint16)(tick + 1));
-        object_animate_tree(object, ((sint16)tick));
-        object->rot.y = (uint16)(object->rot.y + 17);
-        object->rot.x = (uint16)(object->rot.x + 13);
-        object_update_matrix(object);
-        scr_capture_draw(handle, 0);
-        render_object(object);
-        DrawOTag(video_state.ordering + 4095);
-        VSync(0);
-        DrawSync(0);
-        scr_capture_restore(handle);
-        input_poll();
-        input = input_buttons.pad[0] | input_buttons.pad[1];
-        video_setup_bitmap_draw();
-        if (active != 0)
+        if (!shell_options_panel_due(&panel, ready ? object : NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            if ((input & 0xF0000000) != 0)
-                audio_play_effect(1, shell_session.sound_bank, 9);
-            if ((input & 0x1000) != 0)
+            hd_clock_step(&panel.clock);
+            if (ui_dirty)
             {
-                raw = (uint8)game_options.scr_y;
-                if (game_options.scr_y > 0)
-                    game_options.scr_y = ((uint8)(raw - 1));
+                if (!shell_screen_ui(&panel, font, active))
+                    goto failed;
+                ui_dirty = 0;
             }
-            if ((input & 0x4000) != 0)
+            tick = game_clock.anim_tick;
+            game_clock.anim_tick = (uint16)(tick + 1);
+            object_animate_tree(object, (sint16)tick);
+            object->rot.y = (uint16)(object->rot.y + 17);
+            object->rot.x = (uint16)(object->rot.x + 13);
+            object_update_matrix(object);
+            seed = !ready;
+            if (!ready)
             {
-                raw = (uint8)game_options.scr_y;
-                if (game_options.scr_y < 16)
-                    game_options.scr_y = ((uint8)(raw + 1));
+                if (!hd_menu_preview(0, object, &shell_options_layout.scr_offset_capture, 184, -20))
+                    goto failed;
+                hd_menu_preview_background(0, 1, 0);
+                if (!hd_menu_preview_surface(0, &panel.capture->saved->area))
+                    goto failed;
+                ready = 1;
             }
-            if ((input & 0x8000) != 0)
+            if (!shell_options_panel_capture(&panel, object, NULL, seed))
+                goto failed;
+            input_poll();
+            input = input_buttons.pad[0] | input_buttons.pad[1];
+            ui_dirty = 1;
+            if (active != 0)
             {
-                raw = (uint8)game_options.scr_x;
-                if (game_options.scr_x >= -10)
-                    game_options.scr_x = ((uint8)(raw - 1));
+                if ((input & 0xF0000000) != 0)
+                    audio_play_effect(1, shell_session.sound_bank, 9);
+                if ((input & 0x1000) != 0)
+                {
+                    raw = (uint8)game_options.scr_y;
+                    if (game_options.scr_y > 0)
+                        game_options.scr_y = ((uint8)(raw - 1));
+                }
+                if ((input & 0x4000) != 0)
+                {
+                    raw = (uint8)game_options.scr_y;
+                    if (game_options.scr_y < 16)
+                        game_options.scr_y = ((uint8)(raw + 1));
+                }
+                if ((input & 0x8000) != 0)
+                {
+                    raw = (uint8)game_options.scr_x;
+                    if (game_options.scr_x >= -10)
+                        game_options.scr_x = ((uint8)(raw - 1));
+                }
+                if ((input & 0x2000) != 0)
+                {
+                    raw = (uint8)game_options.scr_x;
+                    if (game_options.scr_x < 16)
+                        game_options.scr_x = ((uint8)(raw + 1));
+                }
+                if ((input & 0x900000) != 0)
+                {
+                    game_options.scr_x = ((uint8)saved_x);
+                    game_options.scr_y = ((uint8)saved_y);
+                }
+                options_apply_video();
+                if ((input & 0x8D00000) != 0)
+                {
+                    audio_start_effect(1, shell_session.sound_bank, (input & 0x900000) != 0 ? 13 : 8);
+                    active = 0;
+                }
             }
-            if ((input & 0x2000) != 0)
+            else
             {
-                raw = (uint8)game_options.scr_x;
-                if (game_options.scr_x < 16)
-                    game_options.scr_x = ((uint8)(raw + 1));
+                if ((input & 0x50100000) != 0)
+                {
+                    finish = 1;
+                    break;
+                }
+                if ((input & 0x8400000) != 0)
+                {
+                    audio_start_effect(1, shell_session.sound_bank, 8);
+                    active = 1;
+                }
             }
-            if ((input & 0x900000) != 0)
+            if ((input & 0x800000) != 0)
             {
-                game_options.scr_x = ((uint8)saved_x);
-                game_options.scr_y = ((uint8)saved_y);
-            }
-            options_apply_video();
-            if ((input & 0x8D00000) != 0)
-            {
-                audio_start_effect(1, shell_session.sound_bank, (input & 0x900000) != 0 ? 13 : 8);
-                video_draw_solid_rect(&shell_options_layout.scr_offset_notice, 0);
-                active = 0;
-                shell_restore_footer(4, shell_footer_menu);
-                shell_draw_options(0, 6);
-            }
-        }
-        else
-        {
-            if ((input & 0x50100000) != 0)
+                finish = 1;
                 break;
-            if ((input & 0x8400000) != 0)
-            {
-                font = shell_font_create(SHELL_FONT_MENU, 1);
-                audio_start_effect(1, shell_session.sound_bank, 8);
-                font_draw_aligned(font, shell_menu_text.scr_notice, &shell_options_layout.scr_offset_notice, 2, 0, 0);
-                font_destroy(font);
-                active = 1;
-                shell_draw_options(1, 6);
             }
         }
-        if ((input & 0x800000) != 0)
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
             break;
     }
-    result = audio_start_effect(1, shell_session.sound_bank, (input & 0x900000) != 0 ? 8 : 0);
-    result = scr_capture_destroy(handle, result);
-    object_destroy_tree(object);
+    audio_start_effect(1, shell_session.sound_bank, (input & 0x900000) != 0 ? 8 : 0);
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(&panel);
+    if (object != NULL)
+        object_destroy_tree(object);
 }
 
 /* Typed host-text closure of the original width calculation */
@@ -3034,38 +3239,68 @@ static void draw_centered_text(FONT *font, const char *text, const PSX_RECT *rec
     font_draw(font, (const uint8 *)text, rect->x + ((rect->w - width) >> 1), rect->y + (adjusted >> 1 | adjusted & 0x80000000));
 }
 
+typedef struct SHELL_AUDIO_VIEW
+{
+    uint32 active, selection;
+    char value[32];
+} SHELL_AUDIO_VIEW;
+
+static void shell_audio_value(SHELL_AUDIO_VIEW *view, uint32 active, uint32 selection)
+{
+    view->active = active;
+    view->selection = selection;
+    if (!active)
+        return;
+    if (selection < 2)
+    {
+        sint32 volume = (sint16)(selection == 0 ? audio_settings.music_volume : audio_settings.effects_volume);
+        snprintf(view->value, sizeof(view->value), "%i", (100 * volume + 8192) / 16384);
+    }
+    else
+        snprintf(view->value, sizeof(view->value), "%s", audio_settings.mono != 0 ? shell_settings_text.mono : shell_settings_text.stereo);
+}
+
+static sint32 shell_audio_ui(SHELL_OPTIONS_PANEL *panel, uint32 navigation_active, const SHELL_AUDIO_VIEW *view)
+{
+    FONT *font = panel->font;
+    if (!shell_options_panel_ui(panel, 5, navigation_active, shell_settings_text.audio_title))
+        return 0;
+    font->tint.r = font->tint.g = font->tint.b = 128;
+    video_draw_solid_rect(&shell_options_layout.audio_clear, 0);
+    if (view->active)
+    {
+        font_draw_aligned(font, shell_settings_text.audio_label[view->selection], &shell_options_layout.audio_label, 10, 0, 0);
+        draw_centered_text(font, view->value, &shell_options_layout.audio_val);
+        font->tint.r = 0;
+        font->tint.g = 128;
+        font->tint.b = 0;
+        font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.audio_label, 8, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.audio_label, 9, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_89, &shell_options_layout.audio_val, 2, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_8a, &shell_options_layout.audio_val, 6, 0, 0);
+    }
+    return hd_menu_ui_end();
+}
+
 static void shell_show_audio(uint32 active)
 {
-    SCREEN_CAPTURE *handle;
-    OBJECT *object, *child;
-    FONT *font;
-    uint32 sel = 0, initialized = 0;
-    uint32 saved_music, saved_effects, saved_mono, mono;
-    sint32 y;
-    sint32 z;
-    uint32 input;
-    uint32 val;
-    uint32 result;
-    uint32 carrier;
-    uint32 angle;
+    SHELL_OPTIONS_PANEL panel = {0};
+    SHELL_AUDIO_VIEW view = {0};
+    OBJECT *object = NULL, *child;
+    uint32 sel = 0, initialized = 0, input, val, carrier, angle, due, step;
+    uint32 saved_music, saved_effects, saved_mono;
     VECTOR3 pos[3];
-    sint32 kind, volume, change;
-    char text[32];
+    sint32 kind, volume, change, ready = 0, seed, waiting = 1, finish = 0;
     FUNCTION_MARKER(0x000097E0, "SHELL.DLL");
-    handle = scr_capture_create(&shell_options_layout.audio_capture, 184, 128, 0);
+    if (!shell_options_panel_begin(&panel, &shell_options_layout.audio_capture, 128))
+        goto failed;
     object = object_create_hierarchy(shell_session.options_model, 60, &object_base_type, 0);
+    if (object == NULL || !shell_options_panel_fonts(&panel))
+        goto failed;
     saved_music = audio_settings.music_volume;
     saved_mono = audio_settings.mono;
     saved_effects = audio_settings.effects_volume;
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 50;
-    font->tint.g = 115;
-    font->tint.b = 100;
-    font_draw_aligned(font, shell_settings_text.audio_title, &shell_options_layout.title, 2, 0, 0);
-    font_destroy(font);
-    font = shell_font_create(SHELL_FONT_MENU, 1);
-    child = object->child;
-    while (child != NULL)
+    for (child = object->child; child != NULL; child = child->next)
     {
         kind = child->id;
         XASSERT(kind >= 0);
@@ -3074,49 +3309,29 @@ static void shell_show_audio(uint32 active)
             pos[kind] = child->pos;
             initialized |= 1u << (uint32)kind;
         }
-        child = child->next;
     }
-    (void)initialized;
-    y = shell_scene.audio_origin.vy;
-    z = shell_scene.audio_origin.vz;
-    object->pos.x = shell_scene.audio_origin.vx;
-    object->pos.y = y;
-    object->pos.z = z;
+    set_model_pos(object->pos.v, &shell_scene.audio_origin);
     object_update_extent(object);
     object->rot.x = 170;
+    object_update_matrix(object);
+    if (!shell_audio_ui(&panel, active, &view) || !shell_options_panel_capture(&panel, NULL, NULL, 1))
+        goto failed;
+    hd_clock_reset(&panel.clock, xport_frame(), 1);
     for (;;)
     {
-        video_setup_bitmap_draw();
-        font->tint.r = 128;
-        font->tint.g = 128;
-        font->tint.b = 128;
-        VSync(0);
-        video_draw_solid_rect(&shell_options_layout.audio_clear, 0);
-        if (active != 0)
+        if (!shell_options_panel_due(&panel, ready ? object : NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            if (sel < 2)
+            hd_clock_step(&panel.clock);
+            if (waiting)
             {
-                volume = (sint16)(sel == 0 ? audio_settings.music_volume : audio_settings.effects_volume);
-                snprintf(text, sizeof(text), "%i", (100 * volume + 8192) / 16384);
+                waiting = 0;
+                shell_audio_value(&view, active, sel);
+                if (!shell_audio_ui(&panel, active, &view))
+                    goto failed;
+                continue;
             }
-            else
-            {
-                mono = audio_settings.mono;
-                snprintf(text, sizeof(text), "%s", (mono != 0 ? shell_settings_text.mono : shell_settings_text.stereo));
-            }
-            font_draw_aligned(font, shell_settings_text.audio_label[sel], &shell_options_layout.audio_label, 10, 0, 0);
-            draw_centered_text(font, text, &shell_options_layout.audio_val);
-            font->tint.r = 0;
-            font->tint.g = 128;
-            font->tint.b = 0;
-            font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.audio_label, 8, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.audio_label, 9, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_89, &shell_options_layout.audio_val, 2, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_8a, &shell_options_layout.audio_val, 6, 0, 0);
-        }
-        for (;;)
-        {
-            video_swap_buffer();
             child = object->child;
             while (child != NULL)
             {
@@ -3144,101 +3359,277 @@ static void shell_show_audio(uint32 active)
                 val = volume + 17u;
             object->rot.y = (uint16)val;
             object_update_matrix(object);
-            scr_capture_draw(handle, 0);
-            render_object(object);
-            DrawOTag(video_state.ordering + 4095);
-            VSync(0);
-            DrawSync(0);
-            scr_capture_restore(handle);
+
+            seed = !ready;
+            if (!ready)
+            {
+                if (!hd_menu_preview(0, object, &shell_options_layout.audio_capture, 184, 128) || !hd_menu_preview_surface(0, &panel.capture->saved->area))
+                    goto failed;
+                hd_menu_preview_background(0, 1, 0);
+                ready = 1;
+            }
+            if (!shell_options_panel_capture(&panel, object, NULL, seed))
+                goto failed;
             input_poll();
             input = input_buttons.pad[0] | input_buttons.pad[1];
-            if ((input & 0x50000000) != 0 || active != 0 && sel < 2 && (input & 0x5000) != 0 || (input & 0xA8D00000) != 0)
-                break;
-        }
-        if (active != 0)
-        {
-            if (sel < 2)
+            if ((input & 0x50000000) == 0 && !(active != 0 && sel < 2 && (input & 0x5000) != 0) && (input & 0xA8D00000) == 0)
+                continue;
+            if (active != 0)
             {
-                volume = (sint16)(sel == 0 ? audio_settings.music_volume : audio_settings.effects_volume);
-                change = input >> 12 & 1;
-                if ((input & 0x4000) != 0)
-                    --change;
-                volume += change * 256;
-                if (volume < 0)
-                    volume = 0;
-                if (volume > 16383)
-                    volume = 16383;
-                if (sel == 0)
-                    audio_settings.music_volume = (uint16)volume;
-                else
-                    audio_settings.effects_volume = (uint16)volume;
-                if (sel == 1)
+                if (sel < 2)
                 {
-                    val = ((sint16)audio_settings.effects_volume);
-                    audio_set_voice_volume(2, (val << 16) + val, val);
+                    volume = (sint16)(sel == 0 ? audio_settings.music_volume : audio_settings.effects_volume);
+                    change = input >> 12 & 1;
+                    if ((input & 0x4000) != 0)
+                        --change;
+                    volume += change * 256;
+                    if (volume < 0)
+                        volume = 0;
+                    if (volume > 16383)
+                        volume = 16383;
+                    if (sel == 0)
+                        audio_settings.music_volume = (uint16)volume;
+                    else
+                        audio_settings.effects_volume = (uint16)volume;
+                    if (sel == 1)
+                    {
+                        val = ((sint16)audio_settings.effects_volume);
+                        audio_set_voice_volume(2, (val << 16) + val, val);
+                    }
+                }
+                else if ((input & 0x50000000) != 0)
+                    audio_settings.mono = (input & 0x10000000) != 0;
+                audio_set_settings(audio_settings.mono == 0, audio_settings.music_volume, audio_settings.effects_volume);
+                if ((sint32)input < 0)
+                    --sel;
+                sel += (input & 0x20000000) != 0 ? 4 : 3;
+                sel %= 3;
+                if ((input & 0x8500000) != 0)
+                {
+                    active = 0;
+                    if (!shell_audio_ui(&panel, active, &view))
+                        goto failed;
+                }
+                if ((input & 0xA8D00000) != 0 || sel >= 2 && (input & 0x50000000) != 0)
+                {
+                    audio_stop_voice(2, audio_start_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8400000) != 0 ? 8 : 0))));
                 }
             }
-            else if ((input & 0x50000000) != 0)
-                audio_settings.mono = (input & 0x10000000) != 0;
-            audio_set_settings(audio_settings.mono == 0, audio_settings.music_volume, audio_settings.effects_volume);
-            if ((sint32)input < 0)
-                --sel;
-            sel += (input & 0x20000000) != 0 ? 4 : 3;
-            sel %= 3;
-            if ((input & 0x8500000) != 0)
+            else
             {
-                active = 0;
-                shell_restore_footer(4, shell_footer_menu);
-                shell_draw_options(0, 5);
+                audio_start_effect(1, shell_session.sound_bank, (input & 0x8500000) != 0 ? 8 : 0);
+                if ((input & 0x50100000) != 0)
+                {
+                    finish = 1;
+                    break;
+                }
+                if ((input & 0x8400000) != 0)
+                {
+                    active = 1;
+                    if (!shell_audio_ui(&panel, active, &view))
+                        goto failed;
+                }
             }
-            if ((input & 0xA8D00000) != 0 || sel >= 2 && (input & 0x50000000) != 0)
+            carrier = 0x80060000;
+            if ((input & 0x900000) != 0)
             {
-                audio_stop_voice(2, audio_start_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8400000) != 0 ? 8 : 0))));
+                audio_settings.mono = (uint8)saved_mono;
+                audio_settings.music_volume = (uint16)saved_music;
+                audio_settings.effects_volume = (uint16)saved_effects;
+                carrier = audio_set_settings(saved_mono == 0, saved_music, saved_effects);
             }
+            if (active != 0 && sel == 1 && (input & 0xA8400000) != 0)
+                audio_start_effect(2, shell_session.sound_bank, 15);
+            else if (active == 0 || sel != 1)
+                audio_stop_voice(2, active == 0 ? carrier : 0x800000);
+            if ((input & 0x800000) != 0)
+            {
+                finish = 1;
+                break;
+            }
+
+            waiting = 1;
+            break;
+        }
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
+            break;
+    }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(&panel);
+    if (object != NULL)
+        object_destroy_tree(object);
+}
+
+typedef struct SHELL_PAD_PREVIEW
+{
+    OBJECT *nodes;
+    uint32 count, capacity;
+} SHELL_PAD_PREVIEW;
+
+typedef struct SHELL_PAD_VIEW
+{
+    uint32 type, dual, active, sel, binding, calibrating;
+    uint32 range_visible, minimum, maximum, sample;
+} SHELL_PAD_VIEW;
+
+static uint32 shell_pad_preview_count(const OBJECT *object)
+{
+    const OBJECT *child;
+    uint32 count = 1;
+    for (child = object->child; child != NULL; child = child->next)
+    {
+        count += shell_pad_preview_count(child);
+    }
+    return count;
+}
+
+static OBJECT *shell_pad_preview_copy(SHELL_PAD_PREVIEW *preview, const OBJECT *source, OBJECT *back)
+{
+    const OBJECT *child;
+    OBJECT *copy = &preview->nodes[preview->count++], **link = &copy->child;
+    /* render-only values and topology borrow models until the next completed field */
+    *copy = *source;
+    copy->back = back;
+    copy->next = copy->child = NULL;
+    back = copy;
+    for (child = source->child; child != NULL; child = child->next)
+    {
+        *link = shell_pad_preview_copy(preview, child, back);
+        back = *link;
+        link = &back->next;
+    }
+    return copy;
+}
+
+static sint32 shell_pad_preview_capture(SHELL_PAD_PREVIEW *preview, const OBJECT *object)
+{
+    uint32 count = shell_pad_preview_count(object);
+    if (count > preview->capacity)
+    {
+        OBJECT *nodes = realloc(preview->nodes, (size_t)count * sizeof(*nodes));
+        if (nodes == NULL)
+            return 0;
+        preview->nodes = nodes;
+        preview->capacity = count;
+    }
+    preview->count = 0;
+    shell_pad_preview_copy(preview, object, NULL);
+    return 1;
+}
+
+static sint32 shell_pad_ui(SHELL_OPTIONS_PANEL *panel, uint32 navigation_active, uint32 player, const SHELL_PAD_VIEW *view)
+{
+    const PSX_RECT area = {224, 48, 416, 372}, heading = {224, 48, 416, 56};
+    FONT *font = panel->font;
+    const SHELL_CONTROLLER_INFO *type_entry = &shell_pads[view->type];
+    const uint8 *const *options;
+    const uint8 *text;
+    uint32 type = view->type, dual = view->dual, active = view->active, sel = view->sel;
+    uint32 calibrating = view->calibrating, control_mask = type_entry->controls & ~0x800u;
+    uint32 option_count, val;
+    sint32 binding = (sint32)view->binding;
+    if (dual)
+        control_mask |= 0x800;
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_draw_footer_font(font, 4, shell_footer_menu);
+    shell_draw_options_font(font, navigation_active, player + 3);
+    video_draw_solid_rect(&area, 0);
+    font_draw_aligned(panel->title, type_entry->title, &heading, 2, 0, 0);
+    if (dual)
+    {
+        font->tint.r = 50;
+        font->tint.g = 115;
+        font->tint.b = 100;
+        font_draw_aligned(font, pad_text_dual_shock_notice, &heading, 6, 0, 0);
+    }
+    video_draw_solid_rect(&shell_pad_val_clear, 0);
+    if (active != 0)
+    {
+        option_count = sel >= 16 ? type_entry->axis_action_count : type_entry->button_count;
+        XASSERT(binding >= 0 && (uint32)binding < option_count);
+        font->tint.r = 128;
+        font->tint.g = 128;
+        font->tint.b = 128;
+        if (sel == 11)
+        {
+            options = shell_pad_toggle;
+            val = binding & 1;
         }
         else
         {
-            audio_start_effect(1, shell_session.sound_bank, (input & 0x8500000) != 0 ? 8 : 0);
-            if ((input & 0x50100000) != 0)
-                break;
-            if ((input & 0x8400000) != 0)
-            {
-                active = 1;
-                shell_draw_options(1, 5);
-            }
+            options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
+            val = binding;
         }
-        carrier = 0x80060000;
-        if ((input & 0x900000) != 0)
+        text = options[val];
+        font_draw_aligned(font, text, &shell_options_layout.pad_val, 10, 0, 0);
+        if (sel - 4 < 4)
         {
-            audio_settings.mono = (uint8)saved_mono;
-            audio_settings.music_volume = (uint16)saved_music;
-            audio_settings.effects_volume = (uint16)saved_effects;
-            carrier = audio_set_settings(saved_mono == 0, saved_music, saved_effects);
+            font->tint.rgbc = font->tint.rgbc & 0xFF000000 | shell_pad_button_colors[sel - 4];
         }
-        if (active != 0 && sel == 1 && (input & 0xA8400000) != 0)
-            audio_start_effect(2, shell_session.sound_bank, 15);
-        else if (active == 0 || sel != 1)
-            audio_stop_voice(2, active == 0 ? carrier : 0x800000);
-        if ((input & 0x800000) != 0)
-            break;
+        if (sel >= 16 || (control_mask & 1u << sel) != 0)
+            text = shell_pad_labels[sel + (sel >= 16 && type == 3 ? 4 : 0)];
+        else
+            text = pad_text_none;
+        font_draw_aligned(font, text, &shell_options_layout.pad_label, 10, 0, 0);
+        if (sel >= 16 && dual == 0)
+        {
+            font->tint.r = 64;
+            font->tint.g = 64;
+            font->tint.b = 64;
+            text = (calibrating != 0 ? pad_text_start_when_done : pad_text_calibrate);
+            font_draw_aligned(font, text, &shell_options_layout.pad_val, 6, 0, 0);
+        }
+        font->tint.g = 128;
+        font->tint.r = 0;
+        font->tint.b = 0;
+        if (type != 3 || sel < 16)
+        {
+            font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.pad_val, 8, 0, 0);
+            font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.pad_val, 9, 0, 0);
+        }
+        font_draw_aligned(font, pad_text_glyph_89, &shell_options_layout.pad_label, 2, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_8a, &shell_options_layout.pad_label, 6, 0, 0);
     }
-    result = font_destroy(font);
-    result = scr_capture_destroy(handle, result);
-    object_destroy_tree(object);
+
+    if (view->range_visible)
+    {
+        PSX_RECT border = shell_pad_axis_border, clear = shell_pad_axis_clear;
+        PSX_RECT range = {(sint16)(view->minimum + 64), 222, (sint16)(view->maximum - view->minimum), 16};
+        sint32 x = shell_options_layout.pad_capture.x, y = shell_options_layout.pad_capture.y;
+        border.x += (sint16)x;
+        border.y += (sint16)y;
+        clear.x += (sint16)x;
+        clear.y += (sint16)y;
+        range.x += (sint16)x;
+        range.y += (sint16)y;
+        video_draw_solid_rect(&border, 0xFFFFFF);
+        video_draw_solid_rect(&clear, 0);
+        video_draw_solid_rect(&range, 0x8000);
+        video_draw_line(view->sample + 64 + x, 222 + y, view->sample + 64 + x, 238 + y, 0xFF00);
+    }
+    panel->dirty = 1;
+    return hd_menu_ui_end();
 }
 
 static uint32 shell_show_pad(uint32 active, uint32 player)
 {
-    SCREEN_CAPTURE *handle;
-    OBJECT *indicator, *pad = NULL, *child;
+    SHELL_OPTIONS_PANEL panel = {0};
+    SHELL_PAD_PREVIEW preview = {0};
+    SHELL_PAD_VIEW view = {0};
+    OBJECT *indicator = NULL, *pad = NULL, *child;
     MODEL *indicator_model;
     const OBJECT_TEMPLATE *marker = NULL;
-    FONT *font, *title_font;
     uint32 type = 0xFFFFFFFF, detected, dual = 0, control_mask = 0;
-    const SHELL_CONTROLLER_INFO *type_entry;
+    const SHELL_CONTROLLER_INFO *type_entry = NULL;
     const uint8 *const *options;
-    const uint8 *text;
-    uint32 option_count;
     const PAD_REPORT *raw;
     uint32 sel = 0, mask, map_low = 0, map_high = 0, axis_map = 0;
     uint32 val;
@@ -3249,14 +3640,16 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
     uint32 shift;
     uint32 tick;
     uint32 calibrating = 0, minimum = 0, maximum = 0, axis_idx, sample;
-    uint32 angle, result, commit, exit_v0;
+    uint32 angle, commit, due, step;
+    sint32 refresh = 1, ready = 0, finish = 0, initial = 1, seed, indicator_reset;
     sint32 binding;
     uint64 packed;
-    PSX_RECT heading = {224, 48, 416, 56}, range;
     FUNCTION_MARKER(0x000088B4, "SHELL.DLL");
-    handle = scr_capture_create(&shell_options_layout.pad_capture, 184, 128, 0);
+    if (!shell_options_panel_begin(&panel, &shell_options_layout.pad_capture, 128))
+        goto failed;
     indicator = object_create_hierarchy(shell_session.options_model, 86, &object_base_type, 8);
-    font = shell_font_create(SHELL_FONT_MENU, 1);
+    if (indicator == NULL || !shell_options_panel_fonts(&panel))
+        goto failed;
     flags = indicator->flags;
     raw = &input_queue.live[player];
     indicator_model = indicator->model;
@@ -3264,117 +3657,80 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
     indicator_model->render_flags = 0xFFF8;
     for (;;)
     {
-        detected = input_pad_type(player);
-        if (detected != type || pad_rumble[player].init_state == 2 != dual)
+        if (refresh)
         {
-            title_font = shell_font_create(SHELL_FONT_TITLE, 1);
-            title_font->tint.r = 50;
-            title_font->tint.g = 115;
-            title_font->tint.b = 100;
-            font->tint.r = 50;
-            font->tint.g = 115;
-            font->tint.b = 100;
-            video_setup_bitmap_draw();
-            video_draw_solid_rect(&heading, 0);
-            type = input_pad_type(player);
+            detected = input_pad_type(player);
+            if (detected != type || pad_rumble[player].init_state == 2 != dual)
+            {
+                /* retire borrowed model references before replacing their source tree */
+                if (!hd_menu_preview(0, NULL, &shell_options_layout.pad_capture, 184, 128))
+                    goto failed;
+                ready = 0;
+                type = input_pad_type(player);
+                type_entry = &shell_pads[type];
+                dual = pad_rumble[player].init_state == 2;
+                if (pad != NULL)
+                    object_destroy_tree(pad);
+                pad = object_create_hierarchy(shell_session.options_model, type_entry->model, &object_base_type, 0);
+                if (pad == NULL)
+                    goto failed;
+                y = shell_scene.vehicle_origin.vy;
+                z = shell_scene.vehicle_origin.vz;
+                pad->pos.x = shell_scene.vehicle_origin.vx;
+                pad->pos.y = y;
+                pad->pos.z = z;
+                pad->rot.x = 341;
+                object_update_extent(pad);
+                mask = type_entry->controls;
+                val = mask & 0xFFFFF7FF;
+                control_mask = val;
+                if (dual != 0)
+                    control_mask = val | 0x800;
+                mask = control_mask;
+                sel = 0;
+                if (mask != 0)
+                    while ((mask & 1u << sel) == 0)
+                    {
+                        ++sel;
+                    }
+                calibrating = 0;
+                map_low = input_bindings.buttons[player][type].low;
+                map_high = input_bindings.buttons[player][type].high;
+                axis_map = input_bindings.axes[player][type];
+            }
             type_entry = &shell_pads[type];
-            font_draw_aligned(title_font, type_entry->title, &heading, 2, 0, 0);
-            font_destroy(title_font);
-            dual = pad_rumble[player].init_state == 2;
-            if (dual != 0)
-                font_draw_aligned(font, pad_text_dual_shock_notice, &heading, 6, 0, 0);
-            if (pad != NULL)
-                object_destroy_tree(pad);
-            pad = object_create_hierarchy(shell_session.options_model, type_entry->model, &object_base_type, 0);
-            y = shell_scene.vehicle_origin.vy;
-            z = shell_scene.vehicle_origin.vz;
-            pad->pos.x = shell_scene.vehicle_origin.vx;
-            pad->pos.y = y;
-            pad->pos.z = z;
-            pad->rot.x = 341;
-            object_update_extent(pad);
-            mask = type_entry->controls;
-            val = mask & 0xFFFFF7FF;
-            control_mask = val;
-            if (dual != 0)
-                control_mask = val | 0x800;
-            mask = control_mask;
-            sel = 0;
-            if (mask != 0)
-                while ((mask & 1u << sel) == 0)
-                {
-                    ++sel;
-                }
-            calibrating = 0;
-            map_low = input_bindings.buttons[player][type].low;
-            map_high = input_bindings.buttons[player][type].high;
-            axis_map = input_bindings.axes[player][type];
-        }
-        type_entry = &shell_pads[type];
-        XASSERT(sel < 16u || sel - 16u < type_entry->axis_count);
-        if (sel < 16)
-        {
-            binding = (sint32)(((uint64)map_high << 32 | map_low) >> (sel * 4) & 15);
-        }
-        else
-            binding = axis_map >> ((sel - 16) * 4 & 31) & 15;
-        video_draw_solid_rect(&shell_pad_val_clear, 0);
-        if (active != 0)
-        {
-            option_count = sel >= 16 ? type_entry->axis_action_count : type_entry->button_count;
-            XASSERT(binding >= 0 && (uint32)binding < option_count);
-            font->tint.r = 128;
-            font->tint.g = 128;
-            font->tint.b = 128;
-            if (sel == 11)
+            XASSERT(sel < 16u || sel - 16u < type_entry->axis_count);
+            if (sel < 16)
             {
-                options = shell_pad_toggle;
-                val = binding & 1;
+                binding = (sint32)(((uint64)map_high << 32 | map_low) >> (sel * 4) & 15);
             }
             else
+                binding = axis_map >> ((sel - 16) * 4 & 31) & 15;
+            view = (SHELL_PAD_VIEW){.type = type, .dual = dual, .active = active, .sel = sel, .binding = (uint32)binding, .calibrating = calibrating};
+            if (!shell_pad_ui(&panel, active, player, &view))
+                goto failed;
+            if (active != 0)
             {
-                options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
-                val = binding;
+                marker = object_find_template(pad, sel + 0x8000 & 0xFFFF);
+                if (marker != NULL)
+                    object_attach_template(pad, marker, indicator);
+                indicator->rot.x = 0;
+                indicator->rot.y = 0;
+                indicator->rot.z = 0;
             }
-            text = options[val];
-            font_draw_aligned(font, text, &shell_options_layout.pad_val, 10, 0, 0);
-            if (sel - 4 < 4)
+            axis_idx = sel - 16;
+            refresh = 0;
+            if (initial)
             {
-                font->tint.rgbc = font->tint.rgbc & 0xFF000000 | shell_pad_button_colors[sel - 4];
+                hd_clock_reset(&panel.clock, xport_frame(), 1);
+                initial = 0;
             }
-            if (sel >= 16 || (control_mask & 1u << sel) != 0)
-                text = shell_pad_labels[sel + (sel >= 16 && type == 3 ? 4 : 0)];
-            else
-                text = pad_text_none;
-            font_draw_aligned(font, text, &shell_options_layout.pad_label, 10, 0, 0);
-            if (sel >= 16 && dual == 0)
-            {
-                font->tint.r = 64;
-                font->tint.g = 64;
-                font->tint.b = 64;
-                text = (calibrating != 0 ? pad_text_start_when_done : pad_text_calibrate);
-                font_draw_aligned(font, text, &shell_options_layout.pad_val, 6, 0, 0);
-            }
-            font->tint.g = 128;
-            font->tint.r = 0;
-            font->tint.b = 0;
-            if (type != 3 || sel < 16)
-            {
-                font_draw_aligned(font, pad_text_glyph_87, &shell_options_layout.pad_val, 8, 0, 0);
-                font_draw_aligned(font, pad_text_glyph_88, &shell_options_layout.pad_val, 9, 0, 0);
-            }
-            font_draw_aligned(font, pad_text_glyph_89, &shell_options_layout.pad_label, 2, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_8a, &shell_options_layout.pad_label, 6, 0, 0);
-            marker = object_find_template(pad, sel + 0x8000 & 0xFFFF);
-            if (marker != NULL)
-                object_attach_template(pad, marker, indicator);
-            indicator->rot.x = 0;
-            indicator->rot.y = 0;
-            indicator->rot.z = 0;
         }
-        axis_idx = sel - 16;
-        for (;;)
+        if (!shell_options_panel_due(&panel, ready ? preview.nodes : NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
+            hd_clock_step(&panel.clock);
             child = pad->child;
             while (child != NULL)
             {
@@ -3398,8 +3754,6 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
                 object_update_matrix(child);
                 child = child->next;
             }
-            video_swap_buffer();
-            scr_capture_draw(handle, 0);
             if (active != 0 && marker != NULL)
             {
                 angle = (uint16)pad->rot.y;
@@ -3412,23 +3766,29 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
             tick = game_clock.anim_tick;
             game_clock.anim_tick = ((uint16)(tick + 1));
             object_animate_tree(indicator, ((sint16)tick));
-            if (active != 0 && calibrating != 0 && sel >= 16)
+            view.range_visible = active != 0 && calibrating != 0 && sel >= 16;
+            if (view.range_visible)
             {
-                range.x = (sint16)(minimum + 64);
-                range.y = 222;
-                range.w = (sint16)(maximum - minimum);
-                range.h = 16;
-                sample = raw->axes[axis_idx];
-                video_draw_solid_rect(&shell_pad_axis_border, 0xFFFFFF);
-                video_draw_solid_rect(&shell_pad_axis_clear, 0);
-                video_draw_solid_rect(&range, 0x8000);
-                video_draw_line(sample + 64, 222, sample + 64, 238, 0xFF00);
+                view.minimum = minimum;
+                view.maximum = maximum;
+                view.sample = raw->axes[axis_idx];
+                if (!shell_pad_ui(&panel, active, player, &view))
+                    goto failed;
             }
-            render_object(pad);
-            DrawOTag(video_state.ordering + 4095);
-            VSync(0);
-            DrawSync(0);
-            scr_capture_restore(handle);
+            /* copy the completed attached tree before the source control path detaches it */
+            if (!hd_menu_preview(0, pad, &shell_options_layout.pad_capture, 184, 128))
+                goto failed;
+            seed = !ready;
+            indicator_reset = indicator->back != NULL && !indicator->hd_transform.valid;
+            if (!shell_options_panel_capture(&panel, pad, NULL, seed))
+                goto failed;
+            /* a new marker attachment must not interpolate an older hidden morph */
+            if (indicator_reset && !hd_object_capture(indicator, panel.epoch, 1))
+                goto failed;
+            if (!shell_pad_preview_capture(&preview, pad) || !hd_menu_preview(0, preview.nodes, &shell_options_layout.pad_capture, 184, 128))
+                goto failed;
+            hd_menu_preview_background(0, 0, 0);
+            ready = 1;
             input_poll();
             if (active != 0 && sel >= 16 && dual == 0)
             {
@@ -3440,7 +3800,7 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
                         calibrating = 1;
                         minimum = sample;
                         maximum = sample;
-                        break;
+                        goto control;
                     }
                 }
                 else
@@ -3456,113 +3816,127 @@ static uint32 shell_show_pad(uint32 active, uint32 player)
                     {
                         input_calibrate_axis(input_axis_curve[player][sel - 16], minimum, (type == 3 && sel >= 17 ? (minimum + maximum) / 2 : sample), maximum);
                         calibrating = 0;
-                        break;
+                        goto control;
                     }
                 }
             }
-            if (input_pad_type(player) != type || pad_rumble[player].init_state == 2 != dual)
-                break;
-            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x50900000) != 0)
-                break;
-            if ((input_buttons.pad[player] & 0xA8400000) != 0)
-                break;
-        }
-        if (indicator->back != NULL)
-            object_detach(indicator);
-        input = input_buttons.pad[0] | input_buttons.pad[1];
-        audio_start_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8500000) != 0 ? 8 : 0)));
-        video_setup_bitmap_draw();
-        if (active != 0)
-        {
-            if (type != 3 || sel < 16)
-            {
-                if ((sint32)input_buttons.pad[player] < 0)
-                {
-                    binding -= 1u;
-                    if (binding < 0)
-                    {
-                        do
-                        {
-                            options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
-                            binding += 1u;
-                        } while (options[binding + 1u] != 0);
-                    }
-                }
-                if ((input_buttons.pad[player] & 0x20000000) != 0)
-                {
-                    options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
-                    binding += 1u;
-                    if (options[(uint32)binding] == 0)
-                        binding = 0;
-                }
-                if (sel < 16)
-                {
-                    shift = sel * 4;
-                    packed = (uint64)map_high << 32 | map_low;
-                    packed = packed & ~((uint64)15 << shift) | (uint64)(sint64)binding << shift;
-                    map_low = (uint32)packed;
-                    map_high = (uint32)(packed >> 32);
-                }
-                else
-                {
-                    shift = (sel - 16) * 4 & 31;
-                    axis_map = (uint16)(axis_map & ~(15u << shift) | (uint32)binding << shift);
-                }
-            }
-            val = input_buttons.pad[player];
-            do
-            {
-                if ((val & 0x10000000) != 0)
-                    --sel;
-                if ((val & 0x40000000) != 0)
-                    ++sel;
-                mask = control_mask;
-                sel &= 31;
-            } while (mask != 0 && (mask & 1u << sel) == 0 && (val & 0x50000000) != 0);
-            commit = 0;
-            if ((input_buttons.pad[player] & 0x8400000) != 0)
-            {
-                input_bindings.buttons[player][type].low = map_low;
-                input_bindings.buttons[player][type].high = map_high;
-                input_bindings.axes[player][type] = (uint16)axis_map;
-                commit = (input_buttons.pad[player] & 0x8400000) != 0;
-            }
-            if (commit == 0)
-            {
-                commit = ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x100000) != 0;
-            }
-            if (commit != 0)
-            {
-                type = 0xFFFFFFFF;
-                active = 0;
-                shell_restore_footer(4, shell_footer_menu);
-                shell_draw_options(0, player + 3);
-            }
-        }
-        else
-        {
+            if (input_pad_type(player) == type && (pad_rumble[player].init_state == 2) == dual && ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x50900000) == 0 && (input_buttons.pad[player] & 0xA8400000) == 0)
+                continue;
+        control:
+            refresh = 1;
+            if (indicator->back != NULL)
+                object_detach(indicator);
             input = input_buttons.pad[0] | input_buttons.pad[1];
-            if ((input & 0x50100000) != 0)
+            audio_start_effect(1, shell_session.sound_bank, ((input & 0x900000) != 0 ? 13 : ((input & 0x8500000) != 0 ? 8 : 0)));
+            if (active != 0)
             {
-                exit_v0 = 0x08400000;
+                if (type != 3 || sel < 16)
+                {
+                    if ((sint32)input_buttons.pad[player] < 0)
+                    {
+                        binding -= 1u;
+                        if (binding < 0)
+                        {
+                            do
+                            {
+                                options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
+                                binding += 1u;
+                            } while (options[binding + 1u] != 0);
+                        }
+                    }
+                    if ((input_buttons.pad[player] & 0x20000000) != 0)
+                    {
+                        options = (sel >= 16 ? type_entry->axes : type_entry->buttons);
+                        binding += 1u;
+                        if (options[(uint32)binding] == 0)
+                            binding = 0;
+                    }
+                    if (sel < 16)
+                    {
+                        shift = sel * 4;
+                        packed = (uint64)map_high << 32 | map_low;
+                        packed = packed & ~((uint64)15 << shift) | (uint64)(sint64)binding << shift;
+                        map_low = (uint32)packed;
+                        map_high = (uint32)(packed >> 32);
+                    }
+                    else
+                    {
+                        shift = (sel - 16) * 4 & 31;
+                        axis_map = (uint16)(axis_map & ~(15u << shift) | (uint32)binding << shift);
+                    }
+                }
+                val = input_buttons.pad[player];
+                do
+                {
+                    if ((val & 0x10000000) != 0)
+                        --sel;
+                    if ((val & 0x40000000) != 0)
+                        ++sel;
+                    mask = control_mask;
+                    sel &= 31;
+                } while (mask != 0 && (mask & 1u << sel) == 0 && (val & 0x50000000) != 0);
+                commit = 0;
+                if ((input_buttons.pad[player] & 0x8400000) != 0)
+                {
+                    input_bindings.buttons[player][type].low = map_low;
+                    input_bindings.buttons[player][type].high = map_high;
+                    input_bindings.axes[player][type] = (uint16)axis_map;
+                    commit = (input_buttons.pad[player] & 0x8400000) != 0;
+                }
+                if (commit == 0)
+                {
+                    commit = ((input_buttons.pad[0] | input_buttons.pad[1]) & 0x100000) != 0;
+                }
+                if (commit != 0)
+                {
+                    type = 0xFFFFFFFF;
+                    active = 0;
+                    if (!shell_pad_ui(&panel, active, player, &view))
+                        goto failed;
+                }
+            }
+            else
+            {
+                input = input_buttons.pad[0] | input_buttons.pad[1];
+                if ((input & 0x50100000) != 0)
+                {
+                    finish = 1;
+                    break;
+                }
+                if ((input & 0x8400000) != 0)
+                {
+                    active = 1;
+                    if (!shell_pad_ui(&panel, active, player, &view))
+                        goto failed;
+                }
+            }
+            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x800000) != 0)
+            {
+                finish = 1;
                 break;
             }
-            if ((input & 0x8400000) != 0)
-            {
-                active = 1;
-                shell_draw_options(1, player + 3);
-            }
-        }
-        if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x800000) != 0)
-        {
-            exit_v0 = 0x00800000;
             break;
         }
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
+            break;
     }
-    result = scr_capture_destroy(handle, exit_v0);
-    object_destroy_tree(pad);
-    object_destroy_tree(indicator);
-    return font_destroy(font);
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(&panel);
+    free(preview.nodes);
+    if (indicator != NULL && indicator->back != NULL)
+        object_detach(indicator);
+    if (pad != NULL)
+        object_destroy_tree(pad);
+    if (indicator != NULL)
+        object_destroy_tree(indicator);
+    return 0;
 }
 
 static void shell_profile_set_blend(SPRITE_PACKET *packet, uint32 flags)
@@ -3629,34 +4003,154 @@ static void shell_draw_crossed_rect(const PSX_RECT *rect)
 
 /* Preserve caller-visible GTE state around the shared SDK service */
 
-static sint32 shell_show_profile(uint32 mode)
+typedef struct SHELL_PROFILE_PANEL
 {
+    SHELL_OPTIONS_PANEL panel;
+    FONT *caption;
     SPRITE_PACKET icons[15], frames[4];
     TEXTURE texs[15], frame_texs[4];
-    FONT *font, *caption_font;
-    uint32 idx, val, input;
-    const SHELL_OPTIONS_RESOURCES *res = &shell_session.options_res;
-    uint32 x;
-    uint32 y;
+    uint32 locks, progress[13];
+} SHELL_PROFILE_PANEL;
+
+static sint32 shell_profile_ui(SHELL_PROFILE_PANEL *profile, uint32 mode, sint32 sel, uint32 cursor, const uint8 password[14])
+{
+    SHELL_OPTIONS_PANEL *panel = &profile->panel;
+    SPRITE_PACKET *icons = profile->icons, *frames = profile->frames;
+    TEXTURE *texs = profile->texs;
+    FONT *font = panel->font, *caption_font = profile->caption;
+    uint32 idx, val, x, y, locks, progress, badge, mask;
     const DVECTOR *pos;
-    uint32 locks;
-    uint32 progress;
-    uint32 badge;
-    VRAM_NODE *saved = 0;
-    uint32 attempts = 0;
-    uint32 repeat = 0, cursor = 0, mask;
-    const char *movie;
-    sint32 sel = 0, next, code;
-    uint8 password[14] = {0};
     char letter[2];
     PSX_RECT rect;
+    const PSX_RECT area = {224, 48, 416, 372};
+    if (!hd_menu_ui_begin())
+        return 0;
+    shell_draw_footer_font(font, mode == 2 ? 3 : 4, mode == 2 ? shell_footer_passcode : mode == 1 ? shell_footer_profile : shell_footer_menu);
+    shell_draw_options_font(font, mode != 0, 0);
+    video_draw_solid_rect(&area, 0);
+    font_draw_aligned(panel->title, shell_menu_text.profile_title, &shell_options_layout.title, 2, 0, 0);
+    draw_corner(312, 104, 345, 116);
+    draw_corner(312, 189, 345, 177);
+    draw_corner(551, 104, 518, 116);
+    draw_corner(551, 189, 518, 177);
+    draw_corner(312, 244, 345, 256);
+    draw_corner(312, 329, 345, 317);
+    draw_corner(551, 244, 518, 256);
+    draw_corner(551, 329, 518, 317);
+    shell_draw_crossed_rect(&shell_profile_layout.crossed[0]);
+    shell_draw_crossed_rect(&shell_profile_layout.crossed[1]);
+    video_draw_solid_rect(&shell_profile_layout.accent[0], 0xC0F9);
+    video_draw_solid_rect(&shell_profile_layout.accent[1], 0xC0F9);
+    video_draw_solid_rect(&shell_profile_layout.accent[2], 0xC0F9);
+    video_draw_solid_rect(&shell_profile_layout.accent[3], 0xC0F9);
+    if ((profile->locks & 0x1000) == 0)
+    {
+        video_draw_solid_rect(&shell_profile_layout.accent[4], 0xC0F9);
+        video_draw_solid_rect(&shell_profile_layout.accent[5], 0xC0F9);
+    }
+    for (idx = 0; idx < 13; ++idx)
+    {
+        progress = idx < 12 ? profile->progress[idx] : 0;
+        badge = progress == 3 ? 3 : 2;
+        x = (uint16)shell_profile_layout.icon[idx].vx;
+        locks = profile->locks;
+        frames[badge].spr.p[0].xy.x = (sint16)x;
+        y = (uint16)shell_profile_layout.icon[idx].vy;
+        frames[badge].spr.p[0].xy.y = (sint16)y;
+        if ((locks & 1u << idx) == 0)
+        {
+            val = texs[(idx == 12 || (sint32)progress >= 2 ? 1 : 0)].clut;
+            icons[idx].spr.p[0].attr = (uint16)val;
+            DrawPrimNative(&icons[idx], sizeof(icons[idx]));
+        }
+        if (idx != 12 || (profile->locks & 0x1000) == 0)
+            DrawPrimNative(&frames[badge], sizeof(frames[badge]));
+    }
+    if ((profile->locks & 0x2000) == 0)
+    {
+        val = texs[1].clut;
+        icons[13].spr.p[0].attr = (uint16)val;
+        DrawPrimNative(&icons[13], sizeof(icons[13]));
+    }
+    if ((profile->locks & 0x4000) == 0)
+    {
+        val = texs[1].clut;
+        icons[13].spr.p[0].attr = (uint16)val;
+        DrawPrimNative(&icons[14], sizeof(icons[14]));
+    }
+    if (mode == 2)
+    {
+        rect.y = 360;
+        rect.w = 20;
+        rect.h = 64;
+        for (idx = 0; idx < 14; ++idx)
+        {
+            val = password[idx];
+            letter[0] = val < 26 ? (char)(val + 65) : '_';
+            letter[1] = 0;
+            rect.x = (sint16)(236 + idx * 28);
+            font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (idx == cursor ? 0x808080 : 0x404040);
+            draw_centered_text(font, letter, &rect);
+        }
+        rect.x = (sint16)(236 + cursor * 28);
+        font->tint.r = 0;
+        font->tint.g = 128;
+        font->tint.b = 0;
+        font_draw_aligned(font, pad_text_glyph_89, &rect, 2, 0, 0);
+        font_draw_aligned(font, pad_text_glyph_8a, &rect, 6, 0, 0);
+    }
+    else if (mode == 1)
+    {
+        badge = sel < 13 ? 1 : 0;
+        pos = &shell_profile_layout.icon[(uint32)sel];
+        x = (uint16)pos->vx - 12;
+        rect.x = (sint16)x;
+        frames[badge].spr.p[0].xy.x = (sint16)x;
+        y = (uint16)pos->vy - 12;
+        rect.y = (sint16)y;
+        val = (uint16)frames[badge].spr.w;
+        frames[badge].spr.p[0].xy.y = (sint16)y;
+        rect.w = (sint16)val;
+        rect.h = frames[badge].spr.h;
+        DrawPrimNative(&frames[badge], sizeof(frames[badge]));
+        font->tint.r = 128;
+        font->tint.g = 128;
+        font->tint.b = 128;
+        mask = 1u << (sel & 31u);
+        if ((shell_session.locked_characters & mask) != 0)
+            font_draw_aligned(font, shell_menu_text.quest_status[0], &shell_options_layout.password_entry, 2, 0, 0);
+        else if (sel < SHELL_CHARACTER_COUNT)
+            font_draw_aligned(font, shell_characters[(uint32)sel].name, &shell_options_layout.password_entry, 2, 0, 0);
+        else
+        {
+            font_draw_aligned(font, shell_location(14u - sel)->name, &shell_options_layout.password_entry, 2, 0, 0);
+        }
+        if ((shell_session.locked_characters & mask) == 0)
+        {
+            val = sel < 12 ? campaign_character_progress(sel) : 0;
+            font_draw_aligned(caption_font, shell_profile_status[val], &shell_options_layout.password_entry, 6, 0, 0);
+        }
+    }
+
+    panel->dirty = 1;
+    return hd_menu_ui_end();
+}
+
+static sint32 shell_show_profile(uint32 mode)
+{
+    SHELL_PROFILE_PANEL profile = {0};
+    SHELL_OPTIONS_PANEL *panel = &profile.panel;
+    SPRITE_PACKET *icons = profile.icons, *frames = profile.frames;
+    TEXTURE *texs = profile.texs, *frame_texs = profile.frame_texs;
+    const SHELL_OPTIONS_RESOURCES *res = &shell_session.options_res;
+    uint32 idx, val, input, x, y, due, step;
+    uint32 attempts = 0, repeat = 0, cursor = 0;
+    const char *movie;
+    sint32 sel = 0, next, code, result = 0, finish = 0, movie_kind = 0;
+    uint8 password[14] = {0};
     FUNCTION_MARKER(0x000076C0, "SHELL.DLL");
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 50;
-    font->tint.g = 115;
-    font->tint.b = 100;
-    font_draw_aligned(font, shell_menu_text.profile_title, &shell_options_layout.title, 2, 0, 0);
-    font_destroy(font);
+    if (!shell_options_panel_begin(panel, NULL, 0))
+        goto failed;
     for (idx = 0; idx < 15; ++idx)
     {
         x = shell_profile_layout.icon[idx].vx;
@@ -3674,116 +4168,25 @@ static sint32 shell_show_profile(uint32 mode)
     shell_profile_set_blend(&frames[1], 34);
     spr_load_image(&frames[3], &res->texs[17], &frame_texs[3], 0, 0);
     spr_load_image(&frames[2], &res->texs[18], &frame_texs[2], 0, 0);
-    draw_corner(312, 104, 345, 116);
-    draw_corner(312, 189, 345, 177);
-    draw_corner(551, 104, 518, 116);
-    draw_corner(551, 189, 518, 177);
-    draw_corner(312, 244, 345, 256);
-    draw_corner(312, 329, 345, 317);
-    draw_corner(551, 244, 518, 256);
-    draw_corner(551, 329, 518, 317);
-    shell_draw_crossed_rect(&shell_profile_layout.crossed[0]);
-    shell_draw_crossed_rect(&shell_profile_layout.crossed[1]);
-    video_draw_solid_rect(&shell_profile_layout.accent[0], 0xC0F9);
-    video_draw_solid_rect(&shell_profile_layout.accent[1], 0xC0F9);
-    video_draw_solid_rect(&shell_profile_layout.accent[2], 0xC0F9);
-    video_draw_solid_rect(&shell_profile_layout.accent[3], 0xC0F9);
-    if ((shell_session.locked_characters & 0x1000) == 0)
-    {
-        video_draw_solid_rect(&shell_profile_layout.accent[4], 0xC0F9);
-        video_draw_solid_rect(&shell_profile_layout.accent[5], 0xC0F9);
-    }
+
+    profile.locks = shell_session.locked_characters;
     for (idx = 0; idx < 13; ++idx)
     {
-        progress = idx < 12 ? campaign_character_progress(idx) : 0;
-        badge = progress == 3 ? 3 : 2;
-        x = (uint16)shell_profile_layout.icon[idx].vx;
-        locks = shell_session.locked_characters;
-        frames[badge].spr.p[0].xy.x = (sint16)x;
-        y = (uint16)shell_profile_layout.icon[idx].vy;
-        frames[badge].spr.p[0].xy.y = (sint16)y;
-        if ((locks & 1u << idx) == 0)
-        {
-            val = texs[(idx == 12 || (sint32)progress >= 2 ? 1 : 0)].clut;
-            icons[idx].spr.p[0].attr = (uint16)val;
-            DrawPrimNative(&icons[idx], sizeof(icons[idx]));
-        }
-        if (idx != 12 || (shell_session.locked_characters & 0x1000) == 0)
-            DrawPrimNative(&frames[badge], sizeof(frames[badge]));
+        profile.progress[idx] = idx < 12 ? campaign_character_progress(idx) : 0;
     }
-    if ((shell_session.locked_characters & 0x2000) == 0)
-    {
-        val = texs[1].clut;
-        icons[13].spr.p[0].attr = (uint16)val;
-        DrawPrimNative(&icons[13], sizeof(icons[13]));
-    }
-    if ((shell_session.locked_characters & 0x4000) == 0)
-    {
-        val = texs[1].clut;
-        icons[13].spr.p[0].attr = (uint16)val;
-        DrawPrimNative(&icons[14], sizeof(icons[14]));
-    }
+    if (!shell_options_panel_fonts(panel))
+        goto failed;
+    profile.caption = shell_font_create(SHELL_FONT_DETAIL, 1);
+    if (profile.caption == NULL || !shell_profile_ui(&profile, mode, sel, cursor, password))
+        goto failed;
+    hd_clock_reset(&panel->clock, xport_frame(), 1);
     for (;;)
     {
-        font = shell_font_create(SHELL_FONT_MENU, 1);
-        caption_font = shell_font_create(SHELL_FONT_DETAIL, 1);
-        if (mode == 2)
+        if (!shell_options_panel_due(panel, NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            rect.y = 360;
-            rect.w = 20;
-            rect.h = 64;
-            for (idx = 0; idx < 14; ++idx)
-            {
-                val = password[idx];
-                letter[0] = val < 26 ? (char)(val + 65) : '_';
-                letter[1] = 0;
-                rect.x = (sint16)(236 + idx * 28);
-                font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (idx == cursor ? 0x808080 : 0x404040);
-                draw_centered_text(font, letter, &rect);
-            }
-            rect.x = (sint16)(236 + cursor * 28);
-            font->tint.r = 0;
-            font->tint.g = 128;
-            font->tint.b = 0;
-            font_draw_aligned(font, pad_text_glyph_89, &rect, 2, 0, 0);
-            font_draw_aligned(font, pad_text_glyph_8a, &rect, 6, 0, 0);
-        }
-        else if (mode == 1)
-        {
-            badge = sel < 13 ? 1 : 0;
-            pos = &shell_profile_layout.icon[(uint32)sel];
-            x = (uint16)pos->vx - 12;
-            rect.x = (sint16)x;
-            frames[badge].spr.p[0].xy.x = (sint16)x;
-            y = (uint16)pos->vy - 12;
-            rect.y = (sint16)y;
-            val = (uint16)frames[badge].spr.w;
-            frames[badge].spr.p[0].xy.y = (sint16)y;
-            rect.w = (sint16)val;
-            rect.h = frames[badge].spr.h;
-            saved = vram_save_rect(&rect);
-            DrawPrimNative(&frames[badge], sizeof(frames[badge]));
-            font->tint.r = 128;
-            font->tint.g = 128;
-            font->tint.b = 128;
-            mask = 1u << (sel & 31u);
-            if ((shell_session.locked_characters & mask) != 0)
-                font_draw_aligned(font, shell_menu_text.quest_status[0], &shell_options_layout.password_entry, 2, 0, 0);
-            else if (sel < SHELL_CHARACTER_COUNT)
-                font_draw_aligned(font, shell_characters[(uint32)sel].name, &shell_options_layout.password_entry, 2, 0, 0);
-            else
-            {
-                font_draw_aligned(font, shell_location(14u - sel)->name, &shell_options_layout.password_entry, 2, 0, 0);
-            }
-            if ((shell_session.locked_characters & mask) == 0)
-            {
-                val = sel < 12 ? campaign_character_progress(sel) : 0;
-                font_draw_aligned(caption_font, shell_profile_status[val], &shell_options_layout.password_entry, 6, 0, 0);
-            }
-        }
-        for (;;)
-        {
-            VSync(0);
+            hd_clock_step(&panel->clock);
             input_poll();
             input = input_buttons.pad[0] | input_buttons.pad[1];
             if (mode == 2)
@@ -3798,7 +4201,7 @@ static sint32 shell_show_profile(uint32 mode)
                         {
                             input |= val << 16;
                             repeat = 9;
-                            break;
+                            goto control;
                         }
                     }
                 }
@@ -3807,13 +4210,13 @@ static sint32 shell_show_profile(uint32 mode)
                 if ((input & 0xF8500000) != 0)
                 {
                     repeat = 30;
-                    break;
+                    goto control;
                 }
             }
             else if (mode == 1)
             {
                 if ((input & 0x8700000) != 0)
-                    break;
+                    goto control;
                 if ((input & 0xF0000000) != 0)
                 {
                     val = math_lzc(input >> 1);
@@ -3824,374 +4227,384 @@ static sint32 shell_show_profile(uint32 mode)
                             sel = 27u - sel;
                         else
                             sel = next;
-                        break;
+                        goto control;
                     }
                 }
             }
             else if ((input & 0x58500000) != 0)
-                break;
+                goto control;
             if ((input & 0x800000) != 0)
-                break;
-        }
-        audio_start_effect(1, shell_session.sound_bank, (input & 0x8D00000) != 0 ? 8 : 0);
-        font_destroy(font);
-        font_destroy(caption_font);
-        if (mode == 2)
-        {
-            video_draw_solid_rect(&shell_profile_layout.password_clear, 0);
-            if ((input & 0x8400000) != 0)
+                goto control;
+            continue;
+        control:
+            audio_start_effect(1, shell_session.sound_bank, (input & 0x8D00000) != 0 ? 8 : 0);
+            if (mode == 2)
             {
-                code = shell_find_cheat(password);
-                if (code >= 0)
+                if ((input & 0x8400000) != 0)
                 {
-                    match_state.cheats |= 1u << (code & 31u);
-                    if (code == 1)
-                        match_state.gravity = 5760;
-                    val = game_shell_locked_characters();
-                    shell_session.locked_characters = val;
-                    audio_start_effect(1, shell_session.sound_bank, 16);
-                    break;
+                    code = shell_find_cheat(password);
+                    if (code >= 0)
+                    {
+                        match_state.cheats |= 1u << (code & 31u);
+                        if (code == 1)
+                            match_state.gravity = 5760;
+                        val = game_shell_locked_characters();
+                        shell_session.locked_characters = val;
+                        audio_start_effect(1, shell_session.sound_bank, 16);
+                        finish = 1;
+                        break;
+                    }
+                    if (campaign_decode_password(password) != 0)
+                    {
+                        val = game_shell_locked_characters();
+                        shell_session.locked_characters = val;
+                        finish = 1;
+                        break;
+                    }
+                    --attempts;
+                    audio_start_effect(1, shell_session.sound_bank, 11);
+                    if (attempts == 0)
+                    {
+                        for (idx = 14; idx != 0; --idx)
+                        {
+                            password[idx - 1] = 26;
+                        }
+                        attempts = 3;
+                    }
                 }
-                if (campaign_decode_password(password) != 0)
+                if ((sint32)input < 0)
+                    cursor = (cursor + 13) % 14;
+                if ((input & 0x20000000) != 0)
+                    cursor = (cursor + 1) % 14;
+                if ((input & 0x10000000) != 0)
+                    password[cursor] = (uint8)((password[cursor] + 26) % 27);
+                if ((input & 0x40000000) != 0)
+                    password[cursor] = (uint8)((password[cursor] + 1) % 27);
+                if ((input & 0x100000) != 0)
                 {
-                    val = game_shell_locked_characters();
-                    shell_session.locked_characters = val;
-                    break;
+                    mode = 1;
                 }
-                --attempts;
-                audio_start_effect(1, shell_session.sound_bank, 11);
-                if (attempts == 0)
+                goto updated;
+            }
+            if (mode == 1)
+            {
+                if ((input & 0x8400000) != 0)
                 {
+                    if ((match_state.cheats & 0x10) != 0)
+                    {
+                        movie_kind = 2;
+                        result = -1;
+                        finish = 1;
+                        break;
+                    }
+                    if (sel < 12 && (sint32)campaign_character_progress(sel) >= 2)
+                    {
+                        movie_kind = 1;
+                        result = -1;
+                        finish = 1;
+                        break;
+                    }
+                    audio_start_effect(1, shell_session.sound_bank, 11);
+                }
+                if ((input & 0x200000) != 0)
+                {
+                    mode = 2;
+                    attempts = 3;
                     for (idx = 14; idx != 0; --idx)
                     {
                         password[idx - 1] = 26;
                     }
-                    attempts = 3;
                 }
+                if ((input & 0x100000) != 0)
+                {
+                    mode = 0;
+                }
+                if ((input & 0x800000) != 0)
+                {
+                    finish = 1;
+                    break;
+                }
+                goto updated;
             }
-            if ((sint32)input < 0)
-                cursor = (cursor + 13) % 14;
-            if ((input & 0x20000000) != 0)
-                cursor = (cursor + 1) % 14;
-            if ((input & 0x10000000) != 0)
-                password[cursor] = (uint8)((password[cursor] + 26) % 27);
-            if ((input & 0x40000000) != 0)
-                password[cursor] = (uint8)((password[cursor] + 1) % 27);
-            if ((input & 0x100000) != 0)
+            if ((input & 0x50900000) != 0)
             {
-                shell_restore_footer(4, shell_footer_profile);
-                mode = 1;
+                finish = 1;
+                break;
             }
-            continue;
-        }
-        if (mode == 1)
-        {
-            video_draw_solid_rect(&shell_profile_layout.password_clear, 0);
-            vram_release(saved, vram_blit(saved, rect.x, rect.y));
             if ((input & 0x8400000) != 0)
             {
-                if ((match_state.cheats & 0x10) != 0)
-                {
-                    for (idx = 0; idx < 12; ++idx)
-                    {
-                        movie = shell_characters[shell_ending_order[idx]].movie;
-                        game_movie_play(movie, 1, 0x840);
-                        if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
-                            break;
-                    }
-                    return -1;
-                }
-                if (sel < 12 && (sint32)campaign_character_progress(sel) >= 2)
-                {
-                    movie = shell_characters[(uint32)sel].movie;
-                    game_movie_play(movie, 1, 0x8400000);
-                    return -1;
-                }
-                audio_start_effect(1, shell_session.sound_bank, 11);
+                mode = 1;
             }
-            if ((input & 0x200000) != 0)
-            {
-                mode = 2;
-                attempts = 3;
-                for (idx = 14; idx != 0; --idx)
-                {
-                    password[idx - 1] = 26;
-                }
-                shell_restore_footer(3, shell_footer_passcode);
-            }
-            if ((input & 0x100000) != 0)
-            {
-                mode = 0;
-                shell_restore_footer(4, shell_footer_menu);
-                shell_draw_options(0, 0);
-            }
-            if ((input & 0x800000) != 0)
-                break;
-            continue;
-        }
-        if ((input & 0x50900000) != 0)
+        updated:
+            if (!shell_profile_ui(&profile, mode, sel, cursor, password))
+                goto failed;
             break;
-        if ((input & 0x8400000) != 0)
-        {
-            mode = 1;
-            shell_restore_footer(4, shell_footer_profile);
-            shell_draw_options(1, 0);
         }
+        if (!shell_options_panel_present(panel))
+            goto failed;
+        if (finish)
+            break;
     }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    shell_options_panel_end(panel);
+    if (profile.caption != NULL)
+        font_destroy(profile.caption);
     for (idx = 0; idx < 15; ++idx)
     {
         tex_release(&texs[idx]);
     }
-    tex_release(&frame_texs[0]);
-    tex_release(&frame_texs[1]);
-    tex_release(&frame_texs[3]);
-    tex_release(&frame_texs[2]);
-    return 0;
+    for (idx = 0; idx < 4; ++idx)
+    {
+        tex_release(&frame_texs[idx]);
+    }
+    if (movie_kind == 1)
+    {
+        movie = shell_characters[(uint32)sel].movie;
+        game_movie_play(movie, 1, 0x8400000);
+    }
+    else if (movie_kind == 2)
+    {
+        for (idx = 0; idx < 12; ++idx)
+        {
+            movie = shell_characters[shell_ending_order[idx]].movie;
+            game_movie_play(movie, 1, 0x840);
+            if (((input_buttons.pad[0] | input_buttons.pad[1]) & 0x08000000) != 0)
+                break;
+        }
+    }
+    return result;
 }
 
-// Registered packet addresses remain valid after the synchronous menu returns
-typedef struct SHELL_LOCATION_PACKETS
+static sint32 shell_location_masks(void)
 {
-    POLY_G4 masks[4];
-    DR_TPAGE pages[2];
-} SHELL_LOCATION_PACKETS;
+    POLY_G4 masks[2] = {0};
+    DR_TPAGE page = {.tag = 0x01000000, .code = {0xE1000640}};
+    uint32 index;
+    for (index = 0; index < 2; ++index)
+    {
+        POLY_G4 *packet = &masks[index];
+        packet->tag = 0x08000000;
+        packet->p[0].rgbc.code = 0x3A;
+        packet->p[0].rgbc.r = packet->p[0].rgbc.g = packet->p[0].rgbc.b = 255;
+        packet->p[1].rgbc.r = packet->p[1].rgbc.g = packet->p[1].rgbc.b = 255;
+        packet->p[1].xy.x = packet->p[3].xy.x = 240;
+        packet->p[0].xy.y = packet->p[1].xy.y = index == 0 ? 320 : 0;
+        packet->p[2].xy.y = packet->p[3].xy.y = index == 0 ? 288 : 32;
+    }
+    if (!hd_menu_overlay_begin(3))
+        return 0;
+    DrawPrimNative(&page, sizeof(page));
+    DrawPrimNative(&masks[1], sizeof(masks[1]));
+    DrawPrimNative(&masks[0], sizeof(masks[0]));
+    return hd_menu_overlay_end(3);
+}
 
-static SHELL_LOCATION_PACKETS *shell_location_packet_storage(void)
+static sint32 shell_location_ui(FONT *title, FONT *footer, FONT *details, const SHELL_LOCATION *location, uint32 excluded)
 {
-    static SHELL_LOCATION_PACKETS packets;
-    return &packets;
+    if (!hd_menu_ui_begin())
+        return 0;
+    title->tint.r = 124;
+    title->tint.g = 96;
+    title->tint.b = 0;
+    font_draw_aligned(title, shell_menu_text.location_title, &shell_selection_layout.map_title, 0x444A, excluded, 0);
+    shell_draw_footer_font(footer, 3, shell_footer_map);
+    details->tint.r = 0;
+    details->tint.g = 128;
+    details->tint.b = 0;
+    font_draw_aligned(details, pad_text_glyph_89, &shell_selection_layout.map_preview, 2, 0, 0);
+    font_draw_aligned(details, pad_text_glyph_8a, &shell_selection_layout.map_preview, 6, 0, 0);
+    details->tint.r = details->tint.g = details->tint.b = 128;
+    font_draw_aligned(details, location->name, &shell_selection_layout.map_details, 2, 0, 0);
+    font_draw_aligned(details, location->region, &shell_selection_layout.map_details, 6, 0, 0);
+    return hd_menu_ui_end();
+}
+
+static void shell_location_move(uint32 *selection, uint32 count, uint32 input, OBJECT *group)
+{
+    if ((input & 0x40000000) != 0)
+    {
+        if (++*selection == count)
+        {
+            *selection = 0;
+            group->pos.y += count * 12288;
+        }
+    }
+    if ((input & 0x10000000) != 0)
+    {
+        --*selection;
+        if ((sint32)*selection < 0)
+        {
+            *selection = count - 1;
+            group->pos.y -= count * 12288;
+        }
+    }
 }
 
 uint32 shell_select_location(uint32 excluded)
 {
-    sint32 oy;
-    sint32 oz;
-    uint32 bitmap_bytes = 0;
-    uint8 *bitmap_data;
-    SCREEN_CAPTURE *cursor = NULL;
-    SCREEN_CAPTURE *map_frame;
-    RESOURCE *asset;
     RESOURCE_DATA data, image;
-    FONT *font, *heading;
-    uint32 flags, idx;
-    uint32 count = 0;
-    uint32 locations[10];
-    VRAM_NODE *title_frame;
-    OBJECT *grp, *globe, *marker;
-    uint32 sel = 0;
-    uint32 state = 0;
-    uint32 pos = 0xFFFF7000;
-    sint32 camera_y;
-    sint32 camera_z;
-    OBJECT *object;
-    uint32 input, val, frame;
-    const SHELL_LOCATION *location;
-    uint32 *ordering;
-    sint32 item, step;
+    RESOURCE *asset;
+    uint8 *bitmap_data;
+    uint32 bitmap_bytes, flags, index, input = 0, due, tick;
+    uint32 count = 0, locations[10], sel = 0, shown = 0, state = 0;
+    uint64 epoch = 0, field;
+    FONT *font, *heading, *footer;
+    OBJECT *group, *globe, *marker, *object;
+    HD_CLOCK clock;
     MATRIX matrix;
-    VECTOR translation;
-    PSX_RECT rect;
-    POLY_G4 *packet;
-    SHELL_LOCATION_PACKETS *packets = shell_location_packet_storage();
+    PSX_RECT cursor, background;
+    uint16 dimensions[2];
+    sint32 item, pos = -36864, delta, reset, dirty;
+    float fraction;
     FUNCTION_MARKER(0x00002BDC, "SHELL.DLL");
     data.data = asset_read_file("Shell\\Locatns.BIN", &data.bytes);
     XASSERT(data.data != NULL);
     asset = res_create_bin(data);
     bitmap_data = asset_read_file("Shell\\Map.bsd", &bitmap_bytes);
-    XASSERT(bitmap_data != NULL);
-    for (idx = 0; idx < 10; ++idx)
+    XASSERT(bitmap_data != NULL && bitmap_bytes >= 16);
+    for (index = 0; index < 10; ++index)
     {
-        if (idx >= 2 || (excluded & 1u << (14 - idx)) == 0)
-            locations[count++] = idx;
+        if (index >= 2 || (excluded & 1u << (14 - index)) == 0)
+            locations[count++] = index;
     }
     transition_stop(0);
+    gpu_frame_begin();
     SetDispMask(0);
     video_setup_bitmap_disp(1);
-    shell_clear_scr();
-    video_setup_bitmap_draw();
-    bitmap_draw_img(bitmap_data, bitmap_bytes, 0, 0, NULL, 0);
-    free(bitmap_data);
-    heading = shell_font_create(SHELL_FONT_TITLE, 1);
-    heading->tint.r = 124;
-    heading->tint.g = 96;
-    heading->tint.b = 0;
-    font_draw_aligned(heading, shell_menu_text.location_title, &shell_selection_layout.map_title, 0x444A, excluded, 0);
-    font_destroy(heading);
-    shell_draw_footer(3, shell_footer_map);
-    title_frame = vram_save_rect(&shell_selection_layout.map_details);
-    map_frame = scr_capture_create(&shell_selection_layout.map_globe, (sint16)((uint16)shell_selection_layout.map_globe.w) / 2, (sint32)(uint32)shell_selection_layout.map_globe.h / 2, 0);
-    idx = 0;
-    while ((sint32)idx < (sint32)asset->material_count)
+    for (index = 0; index < asset->material_count; ++index)
     {
-        image = asset->material_images[idx];
+        image = asset->material_images[index];
         XASSERT(image.bytes >= 8);
         memcpy(&flags, image.data + 4, sizeof(flags));
         flags |= 16;
         memcpy(image.data + 4, &flags, sizeof(flags));
-        ++idx;
     }
     res_cache_materials(asset);
+    heading = shell_font_create(SHELL_FONT_TITLE, 1);
+    footer = shell_font_create(SHELL_FONT_MENU, 1);
     font = shell_font_create(SHELL_FONT_MENU, 1);
+    gpu_frame_end();
+    memcpy(dimensions, bitmap_data, sizeof(dimensions));
+    background = (PSX_RECT){0, 0, dimensions[0], dimensions[1]};
+    if (heading == NULL || footer == NULL || font == NULL || !hd_menu_begin(NULL, 0) || !hd_menu_layer(0, bitmap_data + 4, bitmap_bytes - 4, &background))
+        XASSERT(0);
+    free(bitmap_data);
     matrix_set_identity(&matrix);
-    camera_y = shell_scene.map_camera.vy;
-    camera_z = shell_scene.map_camera.vz;
-    translation.vx = shell_scene.map_camera.vx;
-    translation.vy = camera_y;
-    translation.vz = camera_z;
-    TransMatrix(&matrix, &translation);
+    set_model_pos(matrix.t, &shell_scene.map_camera);
     lighting_clear_color();
     lighting_set(1, shell_scene.key_light.v, 0xFFFFFF);
     camera_set(&matrix, 512);
-    grp = object_allocate(&object_base_type);
+    model_draw_prepare();
+    group = object_allocate(&object_base_type);
     for (item = -3; item < (sint32)count + 3; ++item)
     {
-        idx = locations[(item + count) % count];
-        object = object_create_hierarchy(asset, shell_location(idx)->model, &object_base_type, 0);
+        index = locations[(item + count) % count];
+        object = object_create_hierarchy(asset, shell_location(index)->model, &object_base_type, 0);
         object->pos.x = 0;
         object->pos.y = pos;
-        object->pos.z = 0xFFFF8000;
+        object->pos.z = -32768;
         object_update_matrix(object);
-        object_append_child(grp, object);
+        object_append_child(group, object);
         pos += 12288;
     }
-    object_update_extent(grp);
-    memset(packets, 0, sizeof(*packets));
-    if (!gpu_register_packet_range(packets, sizeof(*packets)))
-    {
-        XASSERT(0);
-    }
-    for (idx = 0; idx < 4; ++idx)
-    {
-        packet = &packets->masks[idx];
-        packet->tag = 0x08000000;
-        packet->p[0].rgbc.code = 0x3A;
-        packet->p[0].rgbc.r = packet->p[0].rgbc.g = packet->p[0].rgbc.b = 255;
-        packet->p[1].rgbc.r = packet->p[1].rgbc.g = packet->p[1].rgbc.b = 255;
-        packet->p[0].xy.x = (uint16)0;
-        packet->p[2].xy.x = (uint16)0;
-        packet->p[3].xy.x = (uint16)240;
-        packet->p[1].xy.x = (uint16)240;
-        val = (idx & 2) != 0 ? 0 : 320;
-        packet->p[1].xy.y = (uint16)val;
-        packet->p[0].xy.y = (uint16)val;
-        val = (idx & 2) != 0 ? 32 : 288;
-        packet->p[3].xy.y = (uint16)val;
-        packet->p[2].xy.y = (uint16)val;
-    }
-    packets->pages[0].tag = 0x01000000;
-    packets->pages[0].code[0] = 0xE1000640;
-    packets->pages[1].tag = 0x01000000;
-    packets->pages[1].code[0] = 0xE1000640;
+    object_update_extent(group);
+    object_update_matrix(group);
     globe = object_create_hierarchy(asset, 10, &object_base_type, 0);
-    oy = shell_scene.map_globe_origin.vy;
-    oz = shell_scene.map_globe_origin.vz;
-    globe->pos.x = shell_scene.map_globe_origin.vx;
-    globe->pos.y = oy;
-    globe->pos.z = oz;
+    set_model_pos(globe->pos.v, &shell_scene.map_globe_origin);
     object_update_matrix(globe);
     object_update_extent(globe);
     marker = object_create_hierarchy(asset, 11, &object_base_type, 0);
     memset(marker->pos.v, 0, sizeof(marker->pos.v));
     object_update_matrix(marker);
     object_update_extent(marker);
-    font->tint.r = 0;
-    font->tint.g = 128;
-    font->tint.b = 0;
-    font_draw_aligned(font, pad_text_glyph_89, &shell_selection_layout.map_preview, 2, 0, 0);
-    font_draw_aligned(font, pad_text_glyph_8a, &shell_selection_layout.map_preview, 6, 0, 0);
-    font->tint.r = 128;
-    font->tint.g = 128;
-    font->tint.b = 128;
-    do
+    cursor = (PSX_RECT){shell_location(locations[0])->map_x - 16, shell_location(locations[0])->map_y - 16, 32, 32};
+    if (!hd_menu_preview(0, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(1, globe, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(2, group, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(3, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(4, marker, &cursor, 16, 16) || !hd_menu_preview_layer(1, 2) || !shell_location_masks())
+        XASSERT(0);
+    hd_menu_preview_background(0, 1, 0);
+    if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(globe, ++epoch, 1) || !hd_object_capture(group, epoch, 1) || !hd_object_capture(marker, epoch, 1))
+        XASSERT(0);
+    SetDispMask(1);
+    dirty = 1;
+    hd_clock_reset(&clock, xport_frame(), 1);
+    for (;;)
     {
-        video_swap_buffer();
-        if (state == 0)
+        xport_poll();
+        if (hd_menu_mode())
         {
-            location = shell_location(locations[sel]);
-            rect.x = location->map_x - 16;
-            rect.y = location->map_y - 16;
-            rect.w = rect.h = 32;
-            cursor = scr_capture_create(&rect, 16, 16, 0xFFFFFFFF);
-            video_setup_bitmap_draw();
-            state = 1;
-            vram_blit(title_frame, shell_selection_layout.map_details.x, shell_selection_layout.map_details.y);
-            font_draw_aligned(font, shell_location(locations[sel])->name, &shell_selection_layout.map_details, 2, 0, 0);
-            font_draw_aligned(font, shell_location(locations[sel])->region, &shell_selection_layout.map_details, 6, 0, 0);
-            marker->rot.y = 0;
+            hd_clock_reset(&clock, xport_frame(), 1);
+            if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(globe, ++epoch, 1) || !hd_object_capture(group, epoch, 1) || !hd_object_capture(marker, epoch, 1))
+                XASSERT(0);
+            dirty = 1;
         }
-        if (state == 1)
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        if (reset && (!hd_object_capture(globe, ++epoch, 1) || !hd_object_capture(group, epoch, 1) || !hd_object_capture(marker, epoch, 1)))
+            XASSERT(0);
+        for (tick = 0; tick < due; ++tick)
         {
-            pos = grp->pos.y;
-            step = (sint32)((0 - sel) * 12288 - pos) / 16;
-            grp->pos.y = pos + step;
-            if (step == 0)
-                ++state;
-            object_update_matrix(grp);
-            model_draw_prepare();
-            scr_capture_draw(map_frame, 0);
-            render_object(globe);
-            render_object(grp);
-            frame = video_state.ot_buffer_idx;
-            ordering = video_state.ordering;
-            AddPrim(ordering, &packets->masks[frame]);
-            frame = video_state.ot_buffer_idx;
-            ordering = video_state.ordering;
-            AddPrim(ordering, &packets->masks[frame + 2]);
-            frame = video_state.ot_buffer_idx;
-            ordering = video_state.ordering;
-            AddPrim(ordering, &packets->pages[frame]);
-            DrawOTag(video_state.ordering + 4095);
-            VSync(0);
-            DrawSync(0);
-            scr_capture_restore(map_frame);
-            video_select_buffer(video_state.ot_buffer_idx);
-        }
-        marker->rot.y += 64;
-        object_update_matrix(marker);
-        scr_capture_draw(cursor, 0);
-        render_object(marker);
-        DrawOTag(video_state.ordering + 4095);
-        if (state == 2)
-            VSync(0);
-        DrawSync(0);
-        scr_capture_restore(cursor);
-        input_poll();
-        SetDispMask(1);
-        input = input_buttons.pad[0] | input_buttons.pad[1];
-        if ((input & 0x58500000) != 0)
-        {
-            audio_play_effect(1, shell_session.sound_bank, ((input & 0x50000000) != 0 ? 9 : 0));
-            state = 0;
-            scr_capture_draw(cursor, 0);
-            scr_capture_destroy(cursor, scr_capture_restore(cursor));
-            if ((input & 0x40000000) != 0)
+            hd_clock_step(&clock);
+            if (state == 0)
             {
-                if (++sel == count)
-                {
-                    sel = 0;
-                    grp->pos.y += count * 12288;
-                }
+                const SHELL_LOCATION *location = shell_location(locations[sel]);
+                shown = sel;
+                cursor = (PSX_RECT){location->map_x - 16, location->map_y - 16, 32, 32};
+                if (!hd_menu_preview(4, marker, &cursor, 16, 16))
+                    XASSERT(0);
+                marker->rot.y = 0;
+                state = 1;
             }
-            if ((input & 0x10000000) != 0)
+            if (state == 1)
             {
-                --sel;
-                if ((sint32)sel < 0)
-                {
-                    sel = count - 1;
-                    grp->pos.y -= count * 12288;
-                }
+                delta = (-(sint32)sel * 12288 - group->pos.y) / 16;
+                group->pos.y += delta;
+                if (delta == 0)
+                    state = 2;
+                object_update_matrix(group);
+                model_draw_prepare();
             }
+            marker->rot.y += 64;
+            object_update_matrix(marker);
+            if (!shell_location_ui(heading, footer, font, shell_location(locations[shown]), excluded) || (hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(globe, ++epoch, 0) || !hd_object_capture(group, epoch, 0) || !hd_object_capture(marker, epoch, 0))
+                XASSERT(0);
+            input_poll();
+            input = input_buttons.pad[0] | input_buttons.pad[1];
+            if ((input & 0x58500000) != 0)
+            {
+                audio_play_effect(1, shell_session.sound_bank, (input & 0x50000000) != 0 ? 9 : 0);
+                state = 0;
+                shell_location_move(&sel, count, input, group);
+            }
+            dirty = 1;
+            if ((input & 0x08500000) != 0)
+                break;
         }
-        SetDispMask(1);
-    } while ((input & 0x08500000) == 0);
-    val = audio_start_effect(1, shell_session.sound_bank, ((input & 0x08400000) != 0 ? 7 : 0));
-    val = vram_release(title_frame, val);
-    val = scr_capture_destroy(map_frame, val);
-    object_destroy_tree(grp);
+        if (dirty)
+        {
+            if (!shell_location_ui(heading, footer, font, shell_location(locations[shown]), excluded) || (!hd_menu_active() && !hd_menu_og_frame()))
+                XASSERT(0);
+            dirty = 0;
+        }
+        fraction = xport_frame_fract(&field);
+        if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
+            XASSERT(0);
+        if ((input & 0x08500000) != 0)
+            break;
+    }
+    audio_start_effect(1, shell_session.sound_bank, (input & 0x08400000) != 0 ? 7 : 0);
+    if (!hd_menu_transition_source())
+        XASSERT(0);
+    hd_menu_end();
+    object_destroy_tree(group);
     object_destroy_tree(globe);
     object_destroy_tree(marker);
     res_destroy(asset);
     font_destroy(font);
+    font_destroy(heading);
+    font_destroy(footer);
     video_select_buffer(video_state.ot_buffer_idx);
     return locations[sel];
 }
@@ -4202,130 +4615,118 @@ void shell_draw_image_rect(const SHELL_IMAGE_SOURCE *asset, uint32 x, uint32 y, 
     bitmap_draw_img(asset->data, asset->bytes, x, y, dst, flags);
 }
 
-static uint32 credits_rgb15(const uint8 *rgb)
+typedef struct SHELL_CREDITS_PREVIEW
 {
-    uint32 channel, val = 0, component;
-    for (channel = 0; channel < 3; ++channel)
-    {
-        component = (rgb[channel] + 4u) >> 3;
-        if (component > 31)
-            component = 31;
-        val |= component << (channel * 5);
-    }
-    return val;
+    uint8 *rgb;
+    XportFmvFrame held;
+    uint32 incoming, pending;
+    sint32 active, have_frame, have_input;
+} SHELL_CREDITS_PREVIEW;
+
+static sint32 shell_credits_open(SHELL_CREDITS_PREVIEW *preview)
+{
+    preview->incoming = preview->pending = 0;
+    preview->have_frame = preview->have_input = 0;
+    preview->active = xport_fmv_open("DATA/VIDEO/CREDITS.STR") > 0;
+    return preview->active;
 }
 
-static sint32 credits_preview(const PSX_RECT pages[2], VRAM_NODE *const handles[2], uint32 *input)
+static sint32 shell_credits_ui(SHELL_OPTIONS_PANEL *panel)
 {
-    uint32 pix0, pix1;
-
-    enum
-    {
-        RGB_BYTES = 230400,
-        PIXELS = 76800
-    };
-
-    uint8 *storage, *rgb[2];
-    uint32 *pix, incoming = 0, pending = 0, slot = 0, i, pad_bits0, pad_bits1;
-    XportFmvFrame frame, held;
-    PSX_RECT rect;
-    sint32 result, have_frame = 0, have_input = 0;
-    storage = (uint8 *)malloc(2 * RGB_BYTES + PIXELS * 2);
-    if (storage == NULL)
-    {
+    if (!hd_menu_ui_begin())
         return 0;
-    }
-    rgb[0] = storage;
-    rgb[1] = storage + RGB_BYTES;
-    pix = (uint32 *)(storage + 2 * RGB_BYTES);
-    result = xport_fmv_open("DATA/VIDEO/CREDITS.STR");
-    if (result <= 0)
-    {
-        free(storage);
-        return 0;
-    }
-    for (;;)
-    {
-        result = xport_fmv_next(rgb[incoming], RGB_BYTES, &frame);
-        if (result == 0)
-        {
-            psx_native_poll_events();
-            continue;
-        }
-        if (result != 1)
-        {
-            break;
-        }
-        if (frame.width != 320 || frame.height != 240)
-        {
-            break;
-        }
-        if (have_frame)
-        {
-            // The original advance validates its lookahead before returning a page
-            if (frame.number < held.number)
-                break;
-            for (i = 0; i < PIXELS; i += 2)
-            {
-                pix0 = credits_rgb15(rgb[pending] + i * 3);
-                pix1 = credits_rgb15(rgb[pending] + (i + 1) * 3);
-                pix[i / 2] = pix0 | pix1 << 16;
-            }
-            slot = 1 - slot;
-            rect = pages[slot];
-            LoadImagePSX(&rect, pix);
-            vram_blit(handles[slot], 272, 96);
-            input_poll();
-            pad_bits0 = input_buttons.pad[0];
-            pad_bits1 = input_buttons.pad[1];
-            *input = pad_bits0 | pad_bits1;
-            have_input = 1;
-            if ((*input & 0xFFFF0000) != 0)
-                break;
-        }
-        held = frame;
-        pending = incoming;
-        incoming = 1 - incoming;
-        have_frame = 1;
-    }
-    xport_fmv_close();
-    free(storage);
-    return have_input;
+    shell_draw_footer_font(panel->font, 4, shell_footer_menu);
+    shell_draw_options_font(panel->font, 0, 7);
+    font_draw_aligned(panel->title, shell_menu_text.credits_title, &shell_options_layout.title, 2, 1, 0);
+    panel->dirty = 1;
+    return hd_menu_ui_end();
 }
 
 sint32 shell_show_credits(void)
 {
-    FONT *font;
-    VRAM_NODE *handles[2];
-    uint32 input = 0;
-    uint32 val;
-    PSX_RECT pages[2];
-    FUNCTION_MARKER(0x0000BFA4, "SHELL.DLL");
-    font = shell_font_create(SHELL_FONT_TITLE, 1);
-    font->tint.r = 50;
-    font->tint.g = 115;
-    font->tint.b = 100;
-    font_draw_aligned(font, shell_menu_text.credits_title, &shell_options_layout.title, 2, 1, 0);
-    font_destroy(font);
-    do
+    enum
     {
-        handles[0] = vram_allocate(320, 240, 1, 1, 1, 1);
-        handles[1] = vram_allocate(320, 240, 1, 1, 1, 1);
-        pages[1].x = handles[1]->area.x;
-        pages[0].x = handles[0]->area.x;
-        pages[0].y = handles[0]->area.y;
-        pages[1].y = handles[1]->area.y;
-        pages[0].w = pages[1].w = 320;
-        pages[0].h = pages[1].h = 240;
-        if (!credits_preview(pages, handles, &input))
+        RGB_BYTES = 320 * 240 * 3
+    };
+
+    const PSX_RECT rectangle = {272, 96, 320, 240};
+    SHELL_OPTIONS_PANEL panel = {0};
+    SHELL_CREDITS_PREVIEW preview = {0};
+    XportFmvFrame frame;
+    uint32 input = 0, due, step;
+    sint32 result, finish = 0;
+    FUNCTION_MARKER(0x0000BFA4, "SHELL.DLL");
+    if (!shell_options_panel_begin(&panel, NULL, 0) || !shell_options_panel_fonts(&panel) || !shell_credits_ui(&panel))
+        goto failed;
+    preview.rgb = malloc(2 * RGB_BYTES);
+    if (preview.rgb == NULL || !shell_credits_open(&preview))
+        goto failed;
+    hd_clock_reset(&panel.clock, xport_frame(), 1);
+    for (;;)
+    {
+        if (!shell_options_panel_due(&panel, NULL, NULL, &due))
+            goto failed;
+        for (step = 0; step < due; ++step)
         {
-            input_poll();
-            input = input_buttons.pad[0] | input_buttons.pad[1];
+            hd_clock_step(&panel.clock);
+            result = xport_fmv_next(preview.rgb + preview.incoming * RGB_BYTES, RGB_BYTES, &frame);
+            if (result == 0)
+                continue;
+            if (result == 1 && frame.width == 320 && frame.height == 240 && (!preview.have_frame || frame.number >= preview.held.number))
+            {
+                if (preview.have_frame)
+                {
+                    /* expose only a frame whose source lookahead has been validated */
+                    if (!hd_menu_video(1, preview.rgb + preview.pending * RGB_BYTES, RGB_BYTES, &rectangle))
+                        goto failed;
+                    panel.dirty = 1;
+                    input_poll();
+                    input = input_buttons.pad[0] | input_buttons.pad[1];
+                    preview.have_input = 1;
+                    if ((input & 0xFFFF0000) != 0)
+                        goto restart;
+                }
+                preview.held = frame;
+                preview.pending = preview.incoming;
+                preview.incoming = 1 - preview.incoming;
+                preview.have_frame = 1;
+                continue;
+            }
+            if (result < 0)
+                goto failed;
+        restart:
+            xport_fmv_close();
+            preview.active = 0;
+            if (!preview.have_input)
+            {
+                input_poll();
+                input = input_buttons.pad[0] | input_buttons.pad[1];
+            }
+            if ((input & 0x58D00000) != 0)
+            {
+                finish = 1;
+                break;
+            }
+            if (!shell_credits_open(&preview))
+                goto failed;
         }
-        val = vram_release(handles[0], 0);
-        vram_release(handles[1], val);
-    } while ((input & 0x58D00000) == 0);
+        if (!shell_options_panel_present(&panel))
+            goto failed;
+        if (finish)
+            break;
+    }
     audio_start_effect(1, shell_session.sound_bank, 0);
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0 && "Credits preview failed");
+    input = 0;
+cleanup:
+    if (preview.active)
+        xport_fmv_close();
+    shell_options_panel_end(&panel);
+    free(preview.rgb);
     if ((input & 0x08400000) == 0)
         return 0;
     game_movie_play("Video\\Credits.str", 1, 0x08400000);

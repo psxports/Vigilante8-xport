@@ -34,6 +34,7 @@ typedef struct MOVIE_CONTEXT
 {
     uint32 mask;
     uint32 prepared;
+    HD_CLOCK clock;
 } MOVIE_CONTEXT;
 
 static void video_game_prepare(MOVIE_CONTEXT *context)
@@ -54,9 +55,14 @@ static sint32 video_game_frame(void *opaque, uint32 number)
 static sint32 video_game_tick(void *opaque)
 {
     MOVIE_CONTEXT *context = opaque;
+    sint32 reset;
     video_game_prepare(context);
-    if (context->mask != 0)
+    if (context->mask != 0 && hd_clock_due(&context->clock, xport_frame(), &reset) != 0)
+    {
+        /* retain queued release/press order for the shared player's next skip test */
+        hd_clock_step(&context->clock);
         input_poll();
+    }
     return 1;
 }
 
@@ -82,6 +88,7 @@ uint32 game_movie_play(const char *path, uint32 mode, uint32 mask)
     if (mode != 1 || held != 0 && edges != 0 && held != edges || !movie_data_path(path, src, sizeof(src)))
         return 0;
     context.mask = mask;
+    hd_clock_reset(&context.clock, xport_frame(), 1);
     presentation.width = 320;
     presentation.height = 240;
     presentation.screen_x = game_options.scr_x;

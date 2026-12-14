@@ -5,6 +5,7 @@
 #include "video.h"
 #include "psx_gpu.h"
 #include "game.h"
+#include "hd.h"
 #include "xport_trace.h"
 #include "psx.h"
 #include "psx_press.h"
@@ -255,66 +256,22 @@ void video_draw_border(const PSX_RECT *rect, uint32 color)
     video_draw_line(x, y, x, y + rect->h - 1, color);
 }
 
-FRAME_CALLBACKS frame_callbacks = {NULL, NULL, NULL, NULL, 1, 1};
-
-static void frame_schedule_after_draw(void)
-{
-    PsxInterruptCallback prev;
-
-    FUNCTION_MARKER(0x800127F4, "SLUS_005.10");
-    frame_callbacks.drawn = 1;
-    DrawSyncCallback(NULL);
-    prev = psx_bios_vsync_callback(frame_flip);
-    frame_callbacks.flip_prev = prev;
-    return;
-}
-
-void frame_flip(void)
-{
-    PsxInterruptCallback prev;
-    FUNCTION_MARKER(0x80012710, "SLUS_005.10");
-    frame_callbacks.flipped = 1;
-    PutDispEnv(frame_callbacks.disp);
-    DrawOTag(frame_callbacks.ordering);
-    prev = frame_callbacks.flip_prev;
-    psx_bios_vsync_callback(prev);
-    prev = frame_callbacks.flip_prev;
-    if (prev != NULL)
-        prev();
-}
-
-static void frame_draw_complete(void)
-{
-    frame_schedule_after_draw();
-}
-
 void frame_submit(DISPENV *disp, DRAWENV *draw, uint32 *ordering, uint32 *end)
 {
     DR_ENV *packet = &draw->dr_env;
     uint32 prev;
     FUNCTION_MARKER(0x80012828, "SLUS_005.10");
-    frame_callbacks.drawn = 0;
-    frame_callbacks.disp = disp;
-    frame_callbacks.ordering = end;
-    frame_callbacks.flipped = frame_callbacks.drawn;
     SetDrawEnv(packet, draw);
     prev = *end;
     *end = gpu_packet_link((uintptr)packet);
     packet->tag = packet->tag & 0xFF000000 | prev;
-    DrawSyncCallback(frame_draw_complete);
+    /* preserve draw order without waiting for a simulated vblank flip */
     DrawOTag(ordering);
-}
-
-uint32 frame_wait_for_flip(void)
-{
-    uint32 ready;
-    FUNCTION_MARKER(0x800128BC, "SLUS_005.10");
-    while ((ready = frame_callbacks.flipped) == 0)
-    {
-        xport_poll();
-        VSync(-1);
-    }
-    return ready;
+    DrawSync(0);
+    PutDispEnv(disp);
+    hd_game_world(end);
+    DrawOTag(end);
+    DrawSync(0);
 }
 
 static PSX_RECT *capture_rect(VRAM_NODE *allocation)
@@ -391,13 +348,15 @@ uint32 scr_capture_destroy(SCREEN_CAPTURE *capture, uint32 result)
     return result;
 }
 
-static void bitmap_upload(const PSX_RECT *rect, const void *src, uint32 bytes)
+static sint32 bitmap_upload(void *context, const PSX_RECT *rect, const void *src, uint32 bytes)
 {
-    if (gpu_load_image_span(rect, src, bytes) < 0)
+    sint32 result = gpu_load_image_span(rect, src, bytes);
+    if (result < 0)
         XASSERT(0 && "Invalid bitmap output span");
+    return result;
 }
 
-uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *src, const PSX_RECT *clip, uint32 flags)
+sint32 bitmap_decode_to(const void *asset, uint32 bytes_available, const PSX_RECT *src, const PSX_RECT *clip, uint32 flags, BITMAP_OUTPUT output, void *context)
 {
     const uint32 *data = asset;
     uint16 *workspace;
@@ -407,13 +366,14 @@ uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *sr
     uint32 rle_bytes, idx = 0;
     uint32 double_buffer = (flags >> 2 ^ 1) & 1;
     uint32 rgb24 = flags & 1, factor = rgb24 + 2;
-    uint32 bytes, skip_bytes, column, src_offset, row, result;
+    uint32 bytes, skip_bytes, column, src_offset, row;
+    sint32 result;
     uint16 rle_words, pixel;
     sint32 bottom;
     sint32 rounded_height, skip, x, width, right, words;
     PSX_RECT rect;
-    FUNCTION_MARKER(0x0000D7C4, "SHELL.DLL");
-    FUNCTION_MARKER(0x00005CA4, "LOAD.DLL");
+    if (output == NULL)
+        return -1;
     XASSERT(((asset != NULL) && (bytes_available >= 12)) && (((uintptr)asset & 3u) == 0u));
     bottom = src->y + src->h;
     if (clip->y + clip->h < bottom)
@@ -472,13 +432,15 @@ uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *sr
             DecDCToutSync(0);
         }
         DrawSync(0);
-        bitmap_upload(&rect, (uint8 *)buffers[idx & 1] + skip_bytes, bytes - skip_bytes);
+        if (output(context, &rect, (uint8 *)buffers[idx & 1] + skip_bytes, bytes - skip_bytes) < 0)
+            goto output_failed;
         rect.x += rect.w;
     } while (rect.x < right - rect.w);
     DecDCToutSync(0);
     if (right - rect.x == rect.w)
     {
-        bitmap_upload(&rect, ((uint8 *)buffers[~idx & double_buffer]) + skip_bytes, bytes - skip_bytes);
+        if (output(context, &rect, ((uint8 *)buffers[~idx & double_buffer]) + skip_bytes, bytes - skip_bytes) < 0)
+            goto output_failed;
     }
     else
     {
@@ -497,15 +459,28 @@ uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *sr
                 memcpy(dst + row * 2, &pixel, sizeof(pixel));
             }
             column += 2;
-            bitmap_upload(&rect, dst, bytes);
+            if (output(context, &rect, dst, bytes) < 0)
+                goto output_failed;
             ++rect.x;
         }
     }
     result = DrawSync(0);
+    goto release;
+output_failed:
+    DecDCToutSync(0);
+    result = -1;
+release:
     free(rle);
     free(buffers[0]);
     free(buffers[1]);
     return result;
+}
+
+uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *src, const PSX_RECT *clip, uint32 flags)
+{
+    FUNCTION_MARKER(0x0000D7C4, "SHELL.DLL");
+    FUNCTION_MARKER(0x00005CA4, "LOAD.DLL");
+    return bitmap_decode_to(asset, bytes_available, src, clip, flags, bitmap_upload, NULL);
 }
 
 uint32 bitmap_draw_img(const void *asset, uint32 bytes, uint32 x, uint32 y, const PSX_RECT *clip, uint32 flags)

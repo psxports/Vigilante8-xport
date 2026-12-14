@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "game.h"
+#include "hd.h"
 #include "psx_gpu.h"
 #include "transition.h"
 #include "xport_trace.h"
@@ -21,6 +22,10 @@ typedef struct TRANSITION
 
 static TRANSITION transition;
 static sint32 packets_registered;
+static HD_CLOCK transition_clock;
+static uint32 transition_steps;
+static sint32 transition_hd;
+static float transition_previous;
 
 void transition_reset(void)
 {
@@ -28,6 +33,9 @@ void transition_reset(void)
     transition.ticks = 0;
     transition.complete = 0;
     transition.active = 0;
+    transition_steps = 0;
+    transition_previous = 0;
+    hd_transition_clear();
 }
 
 static void transition_prepare(uint32 mode)
@@ -142,23 +150,27 @@ static void transition_prepare(uint32 mode)
 
 void transition_start(uint32 mode)
 {
-    PsxInterruptCallback callback;
     FUNCTION_MARKER(0x80016678, "SLUS_005.10");
     XASSERT(!transition.active);
     vram_destroy();
+    gpu_frame_begin();
+    gpu_set_raster(1);
     transition_prepare(mode);
+    gpu_frame_end();
     transition.active = 1;
-    callback = psx_bios_vsync_callback(transition_render_frame);
-    frame_callbacks.transition_prev = callback;
+    transition_steps = 0;
+    transition_previous = 0;
+    transition_hd = xport_hd != 0;
+    gpu_set_raster(!transition_hd);
+    hd_clock_reset(&transition_clock, xport_frame(), 1);
     video_state.draw_env[1].isbg = 1;
     video_state.draw_env[0].isbg = 1;
 }
 
 void transition_render_frame(void)
 {
-    uint32 idx, val, rot_word, brightness;
+    uint32 idx, val, brightness;
     POLY_FT4 *poly;
-    PsxInterruptCallback callback;
     sint32 x, y;
     uint8 shade;
     SVECTOR rot = {0};
@@ -210,45 +222,96 @@ void transition_render_frame(void)
         }
     }
     DrawOTag(video_state.ordering);
-    val = transition.ticks;
-    rot_word = transition.rot;
-    callback = frame_callbacks.transition_prev;
-    val += 1;
-    rot_word += 34;
-    transition.ticks = val;
-    transition.rot = rot_word;
-    transition.complete = (sint32)val >= 128;
-    if (callback != NULL)
-        callback();
+}
+
+static void transition_draw_og(void)
+{
+    uint32 idx = video_state.ot_buffer_idx;
+    PSX_RECT source = video_state.draw_env[idx].clip;
+    transition_render_frame();
+    if (MoveImage(&source, video_state.disp_env[idx].disp.x, video_state.disp_env[idx].disp.y) != 0)
+        XASSERT(0);
+}
+
+static sint32 transition_present(sint32 loading)
+{
+    uint64 field;
+    uint32 due, step;
+    sint32 reset, changed, selected;
+    float fraction, phase;
+    if (!transition.active || loading && transition.complete)
+        return 1;
+    gpu_frame_begin();
+    psx_native_poll_events();
+    gpu_frame_end();
+    selected = xport_hd != 0;
+    changed = selected != transition_hd;
+    transition_hd = selected;
+    gpu_set_raster(!selected);
+    field = xport_frame();
+    if (changed)
+        hd_clock_reset(&transition_clock, field, 1);
+    due = hd_clock_due(&transition_clock, field, &reset);
+    if (loading && due == 0 && !changed)
+        return 1;
+    gpu_frame_begin();
+    for (step = 0; step < due && !transition.complete; ++step)
+    {
+        transition_previous = (float)transition.ticks;
+        transition.ticks = transition_steps;
+        transition.rot = transition.ticks * 34;
+        if (selected)
+            transition_render_frame();
+        else
+            transition_draw_og();
+        ++transition_steps;
+        transition.complete = transition_steps >= 128;
+        hd_clock_step(&transition_clock);
+    }
+    if (reset || changed)
+        transition_previous = (float)transition.ticks;
+    if (changed && !selected && step == 0 && transition_steps != 0)
+        transition_draw_og();
+    gpu_frame_end();
+    if (!selected)
+        return gpu_present();
+    fraction = xport_frame_fract(&field);
+    phase = transition_previous + ((float)transition.ticks - transition_previous) * hd_clock_phase(&transition_clock, field, fraction);
+    if (transition.complete)
+        phase = 128;
+    return hd_transition_present(phase);
+}
+
+void transition_poll(void)
+{
+    if (!transition_present(1))
+        XASSERT(0);
 }
 
 void transition_stop(uint32 wait)
 {
     uint32 idx;
     DRAWENV *environment;
-    PsxInterruptCallback prev;
     FUNCTION_MARKER(0x800165CC, "SLUS_005.10");
     if (transition.active)
     {
         if (wait == 0)
         {
-            if (!transition.complete)
+            while (!transition.complete)
             {
-                do
+                if (!transition_present(0))
                 {
-                    VSync(-1);
-                    if (transition.complete)
-                        break;
-                } while (wait == 0);
+                    XASSERT(0);
+                    break;
+                }
             }
         }
-        prev = frame_callbacks.transition_prev;
-        psx_bios_vsync_callback(prev);
         idx = video_state.ot_buffer_idx;
         environment = &video_state.draw_env[1 - idx];
         PutDrawEnv(environment);
         transition.active = 0;
         video_state.draw_env[1].isbg = 0;
         video_state.draw_env[0].isbg = 0;
+        hd_transition_clear();
     }
 }

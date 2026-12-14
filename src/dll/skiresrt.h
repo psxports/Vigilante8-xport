@@ -16,5 +16,6 @@ typedef struct SKI_CONTROLLER
 
 extern const OBJECT_FACTORY ski_snow_factory;
 extern const OBJECT_HANDLER ski_snow_handler;
+const OBJECT_LIST *ski_cable_supports(void);
 
 #endif

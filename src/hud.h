@@ -24,6 +24,7 @@ uint32 hud_message_draw(HUD_MESSAGE *message, FONT *font, uint32 *ordering, uint
 uint32 hud_load_assets(void);
 uint32 hud_release_assets(void);
 void hud_reset(void);
+sint32 hud_packet_anchor(const void *source, uint32 command_word, sint32 narrow);
 
 uint32 hud_draw(const VEHICLE *player, uint32 view, uint32 *ordering);
 

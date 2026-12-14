@@ -107,6 +107,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\game.c" />
+    <ClCompile Include="..\..\hd.c" />
     <ClCompile Include="..\..\fixed_math.c">
       <DisableSpecificWarnings>4146;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>

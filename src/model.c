@@ -7,6 +7,7 @@
 #include "object.h"
 #include "psx.h"
 #include "xport_trace.h"
+#include "hd.h"
 
 const MODEL_PRIM_FORMAT model_prim_formats[MODEL_BUILD_COUNT] = {
     {12, 20, MODEL_PREP_NONE      },
@@ -593,6 +594,7 @@ block_8001BD44:;
     val |= 0x00000001;
     model->flags = val;
 block_8001BD6C:
+    hd_model_attach(model, res);
     return model;
 }
 
@@ -2167,6 +2169,7 @@ void model_destroy(MODEL *model)
     FUNCTION_MARKER(0x8001BDDC, "SLUS_005.10");
     if (model == NULL)
         return;
+    hd_model_detach(model);
     idx = video_state.ot_buffer_idx;
     XASSERT(idx < 2u);
     packets = model->packets[idx];
@@ -2199,6 +2202,7 @@ GROUND_MODEL *ground_model_create(MODEL *model, sint32 x, sint32 z)
     XASSERT(ground != NULL);
 
     ground->model = model;
+    ground->hd = NULL;
     ground->scale_x = x / 16;
     ground->scale_z = z / 16;
     return ground;
@@ -2209,6 +2213,7 @@ void ground_model_destroy(GROUND_MODEL *ground)
     FUNCTION_MARKER(0x8003E2C4, "SLUS_005.10");
     if (ground != NULL)
     {
+        hd_ground_detach(ground);
         model_destroy(ground->model);
         free(ground);
     }

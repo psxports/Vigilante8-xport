@@ -127,6 +127,8 @@ uint32 follow_camera_set_viewport(FOLLOW_CAMERA *camera)
 uint32 follow_camera_reset(FOLLOW_CAMERA *camera)
 {
     FUNCTION_MARKER(0x8003D8C4, "SLUS_005.10");
+    hd_transform_reset(&camera->object.hd_transform);
+    hd_game_reset_camera(&camera->object);
     follow_camera_set_viewport(camera);
     camera->yaw = 0;
     camera->range = camera->owner->extent + 122880;

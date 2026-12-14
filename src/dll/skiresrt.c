@@ -23,62 +23,60 @@ static OBJECT *ski_controller_create(RESOURCE *res, uint32 idx)
     return &state->object;
 }
 
-static void ski_clip_near(XY *dst, const sint32 *a, const sint32 *b)
+static sint32 ski_clip_plane(double a, double b, double *begin, double *end)
 {
-    uint32 axis;
     FUNCTION_MARKER(0x0000038C, "SKIRESRT.DLL");
-    for (axis = 0; axis < 2; ++axis)
+    if (a < 0 && b < 0)
+        return 0;
+    if (a < 0 || b < 0)
     {
-        uint32 center = xport_gte_read_screen_offset(axis) >> 16;
-        uint16 coord = center + (((uint32)a[axis] + (sint32)(((uint32)b[axis] - a[axis]) * (128u - a[2])) / (sint32)((uint32)b[2] - a[2])) << 1);
-        if (axis == 0)
-            dst->x = coord;
-        else
-            dst->y = coord;
+        double t = a / (a - b);
+        if (a < 0)
+        {
+            if (t > *begin)
+                *begin = t;
+        }
+        else if (t < *end)
+            *end = t;
     }
+    return *begin <= *end;
 }
 
-static void ski_clip_line(LINE_F2 *packet)
+static sint32 ski_clip_line(LINE_F2 *packet, const VECTOR3 *a, const VECTOR3 *b)
 {
-    uint32 axis, coord_bits0, coord_bits1;
-    XY *end;
-    sint32 coord0, coord1, a, b, delta, y0, y1;
+    sint32 cx = (sint32)xport_gte_read_screen_offset(0) >> 16;
+    sint32 cy = (sint32)xport_gte_read_screen_offset(1) >> 16;
+    sint32 width = (sint32)camera_view.width, height = (sint32)camera_view.height;
+    double projection = (uint16)camera_view.proj, begin = 0, end = 1;
+    double left = cx - width / 2, right = left + width - 1;
+    double top = cy - height / 2, bottom = top + height - 1;
+    double plane[5][2] = {
+        {(double)a->z - 128,                       (double)b->z - 128                      },
+        {projection * a->x + (cx - left) * a->z,   projection * b->x + (cx - left) * b->z  },
+        {(right - cx) * a->z - projection * a->x,  (right - cx) * b->z - projection * b->x },
+        {projection * a->y + (cy - top) * a->z,    projection * b->y + (cy - top) * b->z   },
+        {(bottom - cy) * a->z - projection * a->y, (bottom - cy) * b->z - projection * b->y},
+    };
+    uint32 side;
     FUNCTION_MARKER(0x00000424, "SKIRESRT.DLL");
-    for (axis = 0; axis < 2; ++axis)
+    if (projection == 0 || width <= 0 || height <= 0 || left < -32768 || right > 32767 || top < -32768 || bottom > 32767 || (a->z <= 128 && b->z <= 128))
+        return 0;
+    for (side = 0; side < 5; ++side)
     {
-        sint32 limit = axis == 0 ? 1024 : 512;
-        coord_bits0 = (uint16)(axis == 0 ? packet->p[0].x : packet->p[0].y);
-        coord0 = (axis == 0 ? packet->p[0].x : packet->p[0].y);
-        coord1 = (axis == 0 ? packet->p[1].x : packet->p[1].y);
-        for (;;)
-        {
-            coord_bits1 = (uint16)(axis == 0 ? packet->p[1].x : packet->p[1].y);
-            delta = coord0 - coord1;
-            if (delta < 0)
-                delta = -delta;
-            if (delta < limit)
-                break;
-            a = (sint16)coord_bits0;
-            b = (sint16)coord_bits1;
-            end = (a < 0 ? -a : a) > (b < 0 ? -b : b) ? &packet->p[0] : &packet->p[1];
-            if (axis == 0)
-            {
-                y0 = packet->p[0].y;
-                y1 = packet->p[1].y;
-                end->x = (a + b) / 2;
-            }
-            else
-            {
-                y0 = packet->p[0].y;
-                y1 = packet->p[1].y;
-                end->x = (packet->p[0].x + packet->p[1].x) / 2;
-            }
-            end->y = (y0 + y1) / 2;
-            coord_bits0 = (uint16)(axis == 0 ? packet->p[0].x : packet->p[0].y);
-            coord0 = (axis == 0 ? packet->p[0].x : packet->p[0].y);
-            coord1 = (axis == 0 ? packet->p[1].x : packet->p[1].y);
-        }
+        if (!ski_clip_plane(plane[side][0], plane[side][1], &begin, &end))
+            return 0;
     }
+    /* clip in camera space before projecting into bounded packet halfwords */
+    for (side = 0; side < 2; ++side)
+    {
+        double t = side == 0 ? begin : end;
+        double z = a->z + ((double)b->z - a->z) * t;
+        double x = cx + projection * (a->x + ((double)b->x - a->x) * t) / z;
+        double y = cy + projection * (a->y + ((double)b->y - a->y) * t) / z;
+        packet->p[side].x = (sint16)(x < left ? left : x > right ? right : x);
+        packet->p[side].y = (sint16)(y < top ? top : y > bottom ? bottom : y);
+    }
+    return 1;
 }
 
 static void ski_pos_gondola(OBJECT *object, uint32 pos)
@@ -197,13 +195,13 @@ static void ski_draw_cables(SKI_CONTROLLER *state)
             if (side != 0)
                 for (axis = 0; axis < 3; ++axis)
                 {
-                    cur[0].v[axis] = xport_gte_read_data(9 + axis);
+                    cur[0].v[axis] = (sint32)xport_gte_read_data(25 + axis);
                 }
             xport_gte_execute(0x00180001);
         }
         for (axis = 0; axis < 3; ++axis)
         {
-            cur[1].v[axis] = xport_gte_read_data(9 + axis);
+            cur[1].v[axis] = (sint32)xport_gte_read_data(25 + axis);
         }
         if (node != state->supports.head.next)
         {
@@ -211,15 +209,13 @@ static void ski_draw_cables(SKI_CONTROLLER *state)
             for (side = 0; side < 2; ++side)
             {
                 sint32 za = prev[side].v[2], zb = cur[side].v[2];
-                if (za > 128 || zb > 128)
+                if (ski_clip_line(packet, &prev[side], &cur[side]))
                 {
                     uint32 tag;
                     uint32 *ot;
-                    packet->p[1].xy = xport_gte_read_data(13 + side);
-                    if (za < 128 || zb < 128)
-                        ski_clip_near(&packet->p[za < 128 ? 0 : 1], prev[side].v, cur[side].v);
-                    ski_clip_line(packet);
-                    ot = video_ordering_slot(video_state.ordering, (za > zb ? za : zb) >> 3);
+                    sint32 depth = za > zb ? za : zb;
+                    /* retain the original saturated IR3 ordering-table domain */
+                    ot = video_ordering_slot(video_state.ordering, (depth > 32767 ? 32767 : depth) >> 3);
                     tag = *ot;
                     *ot = gpu_packet_link((uintptr)packet);
                     packet->tag = tag | 0x03000000;
@@ -401,6 +397,14 @@ static sint32 ski_support_callback(OBJECT *object, uint32 mode, const OBJECT_EVE
 
 const OBJECT_FACTORY skiresrt_ski_resrt_factory = {&ski_controller_type, ski_controller_create};
 const OBJECT_HANDLER skiresrt_ski_resrt_handler = {ski_controller_callback};
+
+const OBJECT_LIST *ski_cable_supports(void)
+{
+    if (level_objects.controller == NULL || level_objects.handler != &skiresrt_ski_resrt_handler)
+        return NULL;
+    return &((const SKI_CONTROLLER *)level_objects.controller)->supports;
+}
+
 const OBJECT_FACTORY skiresrt_liftpole_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER skiresrt_liftpole_1_handler = {ski_support_callback};
 

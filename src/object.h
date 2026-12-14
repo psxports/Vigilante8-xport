@@ -8,6 +8,7 @@
 #include "psx.h"
 #include "dll/shell.h"
 #include "road.h"
+#include "hd.h"
 
 typedef struct OBJECT_HANDLER OBJECT_HANDLER;
 typedef struct PARTICLE_POOL PARTICLE_POOL;
@@ -90,6 +91,9 @@ struct OBJECT
     OBJECT_REF *references, *owned_references;
     OBJECT *release_next;
     uint32 release_queued;
+    HD_TRANSFORM hd_transform;
+    float hd_previous_extent, hd_current_extent;
+    uint64 hd_capture_tick;
 };
 
 extern const OBJECT_TYPE object_base_type;
@@ -293,6 +297,7 @@ uint32 object_update_extent(OBJECT *node);
 
 void object_create_ground_model(OBJECT *object, MODEL *model);
 void object_create_unit_ground_model(OBJECT *object, MODEL *model);
+sint32 object_ground_snapshot(const OBJECT *object, MATRIX *output);
 void object_attach_standard_effect(OBJECT *object);
 void object_attach_vehicle_effect(OBJECT *object);
 

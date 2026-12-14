@@ -14,6 +14,7 @@
 #include "asset_stream.h"
 #include "video.h"
 #include "load.h"
+#include "hd.h"
 
 static const SVECTOR3 level_load_light_dir = {
     .v = {0, 4096, 0}
@@ -868,6 +869,10 @@ static void level_light_model(MODEL *model, LEVEL_MODEL_COLOR_CALLBACK callback)
                     XASSERT((n & 7u) == 0u && n / 8u < model->n_count);
                     XASSERT(((((vertex_offset & 7) == 0) && (vertex_offset / 8 < model->vertex_count)) && ((n & 7) == 0)) && (n / 8 < model->n_count));
                     callback((RGBC *)(packet + 4 + dst * (mode == LIGHT_GT3 ? 12 : 8)), rec, vertex_base + vertex_offset / 8, n_base + n / 8);
+                    for (uint32 corner = 0; corner < (count == 1 ? 3u : 1u); ++corner)
+                    {
+                        hd_model_baked_color(model, idx, count == 1 ? corner : dst, (const RGBC *)(packet + 4 + dst * (mode == LIGHT_GT3 ? 12 : 8)));
+                    }
                 }
             }
             else
@@ -1758,6 +1763,19 @@ static uint32 level_load_background_tex(const uint8 *src, uint32 bytes)
     return DrawSync(0);
 }
 
+static void level_loading_progress(TILE *progress)
+{
+    if (!hd_loading_ui_begin(3))
+        XASSERT(0 && "Loading progress capture failed");
+    DrawPrimNative(progress, sizeof(*progress));
+    if (!hd_loading_ui_end(NULL))
+        XASSERT(0 && "Loading progress capture failed");
+    gpu_frame_end();
+    xport_poll();
+    /* loading is synchronous; presenting every chunk adds an artificial vsync wait */
+    gpu_frame_begin();
+}
+
 void level_load(const char *filename, const uint8 *text, uint32 flags)
 {
     uint8 *res;
@@ -1795,6 +1813,7 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
     SetDefDrawEnv(&draw, 0, 0, 320, 240);
     disp.screen.x = game_options.scr_x;
     disp.screen.y = game_options.scr_y;
+    gpu_frame_begin();
     PutDrawEnv(&draw);
     PutDispEnv(&disp);
     setTile(&progress);
@@ -1807,10 +1826,14 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
     memcpy((uint8 *)loading_image.bitmap_pix - sizeof(PSX_RECT), &loading_image.bitmap_rect, 4);
     if (gpu_load_image_span(&loading_image.bitmap_rect, loading_image.bitmap_pix, loading_image.bitmap_bytes) < 0)
         XASSERT(0 && "Invalid loading bitmap span");
+    if (!hd_loading_begin(&loading_image) || !hd_loading_ui_begin(0))
+        XASSERT(0 && "Loading scene setup failed");
     video_draw_line(0, 185, 219, 185, 0x525252);
     video_draw_line(0, 186, 219, 186, 0x2988);
     video_draw_line(0, 213, 226, 213, 0x2988);
     video_draw_line(0, 214, 227, 214, 0x525252);
+    if (!hd_loading_ui_end(NULL))
+        XASSERT(0 && "Loading frame capture failed");
     game_clock.sim_tick = 0;
     XASSERT(filename != NULL);
     filename_len = strlen(filename);
@@ -1850,7 +1873,7 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
         {
             chunk = asset_read_chunk(header, &remaining);
             progress.w = (sint32)((total - remaining) * 218) / (sint32)total;
-            DrawPrimNative(&progress, sizeof(progress));
+            level_loading_progress(&progress);
             if (chunk != 0)
                 DrawSync(0);
             tag = header[0] >> 24 | header[0] >> 8 & 0xFF00 | (header[0] & 0xFF00) << 8 | header[0] << 24;
@@ -1999,7 +2022,8 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
                         font->tint.r = 64;
                         font->tint.g = 64;
                         font->tint.b = 64;
-                        bitmap_draw_img(chunk + 4, (header[1] + 1 & ~1) - 4, 0, 10, NULL, 0);
+                        if (!hd_loading_image(chunk + 4, (header[1] + 1 & ~1) - 4) || !hd_loading_ui_begin(1))
+                            XASSERT(0 && "Loading image or title capture failed");
                         val = ((sint8)match_state.arena);
                         XASSERT(val < sizeof(load_arena_names) / sizeof(load_arena_names[0]));
                         font_draw(font, load_arena_names[val], 19, 14);
@@ -2010,6 +2034,8 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
                         val = ((sint8)match_state.arena);
                         XASSERT(val < sizeof(load_arena_names) / sizeof(load_arena_names[0]));
                         font_draw(font, load_arena_names[val], 16, 11);
+                        if (!hd_loading_ui_end(&font->atlas))
+                            XASSERT(0 && "Loading title capture failed");
                         font_destroy(font);
                         font = font_create_data(res + res_offsets[1], res_bytes - res_offsets[1], 1);
                         font->tint.r = 96;
@@ -2018,7 +2044,11 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
                         lines = font_wrap_text(font, text, wrapped, 288, sizeof(wrapped));
                         val = 64 - lines * font->line_height;
                         val = (sint32)val / 2 + 115;
+                        if (!hd_loading_ui_begin(2))
+                            XASSERT(0 && "Loading briefing capture failed");
                         font_draw(font, wrapped, 16, val);
+                        if (!hd_loading_ui_end(&font->atlas))
+                            XASSERT(0 && "Loading briefing capture failed");
                         font_destroy(font);
                         free(res);
                         res = NULL;
@@ -2068,7 +2098,7 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
             object_tree_insert(object_tree, node);
             --pending;
             progress.w = (sint32)((count - pending) * 218) / (sint32)count;
-            DrawPrimNative(&progress, sizeof(progress));
+            level_loading_progress(&progress);
         }
     }
     object_list_release(&level_objects.lights);
@@ -2178,6 +2208,10 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
     if (res != NULL)
         free(res);
     match_result.event_count = 0;
+    gpu_frame_end();
+    xport_poll();
+    if (!hd_loading_present())
+        XASSERT(0 && "Completed loading scene presentation failed");
 }
 
 static uint32 level_load_fallback_tex(const uint8 *src, uint32 bytes)

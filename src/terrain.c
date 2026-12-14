@@ -70,6 +70,11 @@ static struct
     TERRAIN_ZONE *map[34 * 32];
 } terrain;
 
+TERRAIN_HD_SOURCE terrain_hd_source(void)
+{
+    return (TERRAIN_HD_SOURCE){terrain.zones, terrain.map, terrain_surfaces, terrain_mode};
+}
+
 void terrain_restore_uv_layout(void)
 {
     memcpy(terrain_uv_layout, terrain_uv_defaults, sizeof(terrain_uv_layout));

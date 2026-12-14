@@ -11,6 +11,7 @@
 #include "psx_spu.h"
 #include "xport.h"
 #include "asset_stream.h"
+#include "hd.h"
 
 LEVEL_COLORS level_colors;
 SVECTOR level_sun_dir;
@@ -379,6 +380,170 @@ static void flare_draw_packets(FLARE_ENTRY *effect, uint32 *ordering)
     packet[-1].tag = old_ordering | 0x09000000;
 }
 
+typedef struct SCENE_FLARE_COPY
+{
+    sint16 x, y;
+    uint32 count, flash;
+    uint32 *storage;
+    GpuRenderList *commands;
+} SCENE_FLARE_COPY;
+
+struct SCENE_FLARES
+{
+    uint32 count, flash;
+    GpuRasterState raster;
+    SCENE_FLARE_COPY entries[FLARE_CAPACITY];
+};
+
+void flare_snapshot_free(SCENE_FLARES *snapshot)
+{
+    if (snapshot == NULL)
+        return;
+    for (uint32 i = 0; i < snapshot->count; ++i)
+    {
+        gpu_packet_free(snapshot->entries[i].storage);
+        gpu_render_list_free(snapshot->entries[i].commands);
+    }
+    free(snapshot);
+}
+
+static SCENE_FLARES *flare_snapshot_create(const FLARE_QUEUE *queue)
+{
+    SCENE_FLARES *snapshot = calloc(1, sizeof(*snapshot));
+    PsxGteContext context;
+    uint32 flash = scene_flash_color;
+    if (snapshot == NULL)
+        return NULL;
+    psx_gte_save_context(&context);
+    for (uint32 i = 0; i < queue->count; ++i)
+    {
+        FLARE_ENTRY effect = queue->entries[i];
+        SCENE_FLARE_COPY *copy = &snapshot->entries[snapshot->count++];
+        copy->x = effect.marker.p[0].x;
+        copy->y = effect.marker.p[0].y;
+        copy->count = effect.src->argument.run_count;
+        copy->storage = gpu_packet_alloc(sizeof(uint32) + copy->count * sizeof(POLY_FT4));
+        if (copy->storage == NULL)
+        {
+            flare_snapshot_free(snapshot);
+            snapshot = NULL;
+            break;
+        }
+        copy->storage[0] = 0xFFFFFF;
+        memcpy(copy->storage + 1, effect.packets, copy->count * sizeof(POLY_FT4));
+        effect.packets = (POLY_FT4 *)(copy->storage + 1);
+        scene_flash_color = 0;
+        flare_draw_packets(&effect, copy->storage);
+        copy->flash = scene_flash_color;
+    }
+    scene_flash_color = flash;
+    psx_gte_restore_context(&context);
+    return snapshot;
+}
+
+SCENE_FLARES *flare_snapshot_copy(const SCENE_FLARES *source, const GpuRasterState *raster)
+{
+    SCENE_FLARES *snapshot;
+    GpuRasterState saved;
+    sint32 valid = 1;
+    if (source == NULL || raster == NULL)
+        return NULL;
+    snapshot = calloc(1, sizeof(*snapshot));
+    if (snapshot == NULL)
+        return NULL;
+    snapshot->raster = *raster;
+    gpu_export_raster(&saved);
+    for (uint32 i = 0; i < source->count; ++i)
+    {
+        SCENE_FLARE_COPY *copy = &snapshot->entries[snapshot->count++];
+        const SCENE_FLARE_COPY *input = &source->entries[i];
+        copy->x = input->x;
+        copy->y = input->y;
+        copy->flash = input->flash;
+        copy->commands = gpu_render_list_create();
+        if (copy->commands == NULL || !gpu_restore_raster(raster) || !gpu_render_list_suspend(copy->commands))
+        {
+            valid = 0;
+            break;
+        }
+        for (uint32 j = 0; j < input->count; ++j)
+        {
+            DrawPrimNative((POLY_FT4 *)(input->storage + 1) + j, sizeof(POLY_FT4));
+        }
+        if (!gpu_render_list_end(copy->commands))
+        {
+            valid = 0;
+            break;
+        }
+    }
+    if (!gpu_restore_raster(&saved))
+        valid = 0;
+    if (!valid)
+    {
+        flare_snapshot_free(snapshot);
+        return NULL;
+    }
+    return snapshot;
+}
+
+sint32 flare_snapshot_draw(SCENE_FLARES *snapshot)
+{
+    uint8 visible[FLARE_CAPACITY] = {0};
+    if (snapshot == NULL)
+        return 1;
+    snapshot->flash = 0;
+    for (uint32 i = 0; i < snapshot->count; ++i)
+    {
+        SCENE_FLARE_COPY *copy = &snapshot->entries[i];
+        sint32 x = copy->x + snapshot->raster.offset[0];
+        sint32 y = copy->y + snapshot->raster.offset[1];
+        uint32 pixel = 0;
+        PSX_RECT rect = {(sint16)x, (sint16)y, 1, 1};
+        if (x < (sint32)snapshot->raster.area[0] || x > (sint32)snapshot->raster.area[2] || y < (sint32)snapshot->raster.area[1] || y > (sint32)snapshot->raster.area[3])
+            continue;
+        StoreImage(&rect, &pixel);
+        visible[i] = (pixel & 65535) == 0x7FFF;
+    }
+    /* probe every marker before ghosts can overwrite another marker */
+    for (uint32 i = 0; i < snapshot->count; ++i)
+    {
+        SCENE_FLARE_COPY *copy = &snapshot->entries[i];
+        if (!visible[i])
+            continue;
+        if (!gpu_render_list_replay(copy->commands))
+            return 0;
+        for (uint32 channel = 0; channel < 24; channel += 8)
+        {
+            uint32 value = (snapshot->flash >> channel & 255) + (copy->flash >> channel & 255);
+            snapshot->flash = snapshot->flash & ~(255u << channel) | (value < 255 ? value : 255) << channel;
+        }
+    }
+    return 1;
+}
+
+sint32 flare_snapshot_flash(const SCENE_FLARES *snapshot)
+{
+    GpuRasterState saved;
+    DR_MODE mode = {0};
+    TILE tile = {0};
+    sint32 valid;
+    if (snapshot == NULL || snapshot->flash == 0)
+        return 1;
+    gpu_export_raster(&saved);
+    if (!gpu_restore_raster(&snapshot->raster))
+        return 0;
+    mode.tag = 1u << 24;
+    mode.code[0] = 0xE1000220;
+    tile.tag = 3u << 24;
+    tile.rgbc.rgbc = 0x62000000 | snapshot->flash;
+    tile.w = 320;
+    tile.h = 240;
+    DrawPrimNative(&mode, sizeof(mode));
+    DrawPrimNative(&tile, sizeof(tile));
+    valid = gpu_restore_raster(&saved);
+    return valid;
+}
+
 void flare_flush(sint32 x, sint32 y, uint32 *ordering)
 {
     uint32 buffer = video_state.ot_buffer_idx, idx = 0, pix[2];
@@ -400,11 +565,17 @@ void flare_flush(sint32 x, sint32 y, uint32 *ordering)
             rect.y = effect->marker.p[0].y + (uint32)y;
             StoreImage(&rect, pix);
             memcpy(&pixel, pix, sizeof(pixel));
-            if (pixel == 0x7FFF)
+            if (pixel == 0x7FFF && !hd_game_active())
                 flare_draw_packets(effect, ordering);
             ++idx;
             ++effect;
         } while (idx < queue->count);
+    if (hd_game_active())
+    {
+        SCENE_FLARES *snapshot = flare_snapshot_create(&flare_queues[buffer]);
+        XASSERT(snapshot != NULL);
+        hd_game_flares(snapshot);
+    }
     queue->count = 0;
 }
 

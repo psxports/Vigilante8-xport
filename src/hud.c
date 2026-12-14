@@ -113,6 +113,33 @@ static uint32 *hud_frame_tail[2];
 static uint32 hud_radar_cursor;
 static uint8 hud_health_v;
 
+sint32 hud_packet_anchor(const void *source, uint32 command_word, sint32 narrow)
+{
+    uintptr address = (uintptr)source + (uintptr)command_word * sizeof(uint32);
+    for (uint32 buffer = 0; buffer < 2; ++buffer)
+    {
+        for (uint32 frame = 0; frame < 4; ++frame)
+        {
+            const SPRITE_PACKET *packet = &hud_packets.frame[buffer][frame];
+            if (address >= (uintptr)packet && address < (uintptr)(packet + 1))
+                return frame == 0 ? 1 : frame == 2 ? 0 : -1;
+        }
+        if (address >= (uintptr)&hud_packets.health[buffer] && address < (uintptr)(&hud_packets.health[buffer] + 1))
+            return 1;
+        if (address >= (uintptr)&hud_packets.target[buffer] && address < (uintptr)(&hud_packets.target[buffer] + 1))
+            return -1;
+        for (uint32 status = 0; status < 3; ++status)
+        {
+            const SPRITE_PACKET *packet = &hud_packets.status[status][buffer];
+            if (address >= (uintptr)packet && address < (uintptr)(packet + 1))
+                return narrow ? -1 : 1;
+        }
+    }
+    if (address >= (uintptr)hud_packets.radar && address < (uintptr)(hud_packets.radar + 64))
+        return -1;
+    return 0;
+}
+
 static const HUD_LAYOUT hud_layouts[6] = {
     {{{0x0014011D}, {0x00140010}, {0x0014006A}, {0x00C50010}}, 0x00CC0102},
     {{{0x0014011D}, {0x00140010}, {0x0014006A}, {0x00C50010}}, 0x00CC0102},

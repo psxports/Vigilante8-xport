@@ -9,6 +9,7 @@
 #include "psx_gpu.h"
 #include "xport.h"
 #include "asset_stream.h"
+#include "hd.h"
 
 GAME_CLOCK game_clock = {0, 0, 0, 1, 0};
 
@@ -88,10 +89,6 @@ static sint32 game_start(void)
     game_clock.anim_tick = 0;
     game_clock.vblank_tick = 0;
     game_clock.use_vblank_ticks = 1;
-    frame_callbacks.flip_prev = NULL;
-    frame_callbacks.transition_prev = NULL;
-    frame_callbacks.disp = NULL;
-    frame_callbacks.ordering = NULL;
     memset(video_state.draw_env, 0, sizeof(video_state.draw_env));
     memset(video_state.disp_env, 0, sizeof(video_state.disp_env));
     video_ordering_reset();
@@ -154,10 +151,17 @@ void xport_main(void)
     }
 #endif
     psx_root_counter_bind_clock(NULL, NULL);
+    /* the game owns one presentation per outer loop in both render modes */
+    psx_native_set_vblank_present(0);
     if (!audio_bind_disc_toc())
         return;
     spu_mmio_initialize();
     xport_memory_bind_mmio(0x1F801C00, 512, spu_mmio_read, spu_mmio_write, NULL);
+    if (!xport_window_init() || !hd_shaders_initialize())
+    {
+        XASSERT(0);
+        return;
+    }
     game_bind_events();
     game_start();
 }
@@ -191,8 +195,87 @@ static uint32 game_require_data(void)
     return 1;
 }
 
+static void game_tick(uint32 elapsed, uint32 *view0, uint32 *view1, uint32 *flags0, uint32 *flags1)
+{
+    input_poll();
+    game_clock.sim_tick += 1;
+    game_clock.anim_tick = (uint16)game_clock.sim_tick;
+    object_run_updates(elapsed);
+    object_run_scheduled(game_clock.sim_tick);
+    col_update();
+    if ((pad_input[0].buttons & 0x800000) != 0)
+        *view0 = 3 - *view0;
+    if (level_objects.player[PLAYER_SLOT_1] != NULL && (pad_input[1].buttons & 0x800000) != 0)
+        *view1 = 3 - *view1;
+    *flags0 |= input_buttons.pad[0];
+    *flags1 |= input_buttons.pad[1];
+    if (elapsed != 0)
+        object_animate_list((uint16)game_clock.sim_tick);
+}
+
+static sint32 game_capture_frame(uint64 tick, sint32 reset, FOLLOW_CAMERA *camera0, FOLLOW_CAMERA *camera1)
+{
+    return hd_world_snapshot(tick, reset) && hd_list_capture(&object_active, tick, reset) && hd_list_capture(&object_updating, tick, reset) && hd_list_capture(&object_animated, tick, reset) && hd_list_capture(&object_persistent_effects, tick, reset) && hd_tree_capture(object_tree, tick, reset) && hd_object_capture(&camera0->object, tick, reset) && hd_object_capture(camera1 != NULL ? &camera1->object : NULL, tick, reset);
+}
+
+static sint32 game_present_clock(const HD_CLOCK *clock, sint32 loading)
+{
+    uint64 field;
+    float fraction;
+    if (loading)
+        return hd_loading_present();
+    if (!hd_game_active())
+    {
+        return gpu_present();
+    }
+    fraction = xport_frame_fract(&field);
+    return hd_game_present(hd_clock_phase(clock, field, fraction));
+}
+
+static void game_loading_wait(void)
+{
+    HD_CLOCK clock;
+    uint32 due, step;
+    sint32 active = xport_hd != 0, reset, finish = 0;
+    if (!hd_loading_ui_begin(4))
+        XASSERT(0 && "Mission prompt capture failed");
+    video_draw_solid_rect(&match_start_area, 0);
+    font_draw(main_font, match_start_prompt, 16, 192);
+    if (!hd_loading_ui_end(&main_font->atlas))
+        XASSERT(0 && "Mission prompt capture failed");
+    hd_clock_reset(&clock, xport_frame(), 1);
+    do
+    {
+        xport_poll();
+        if (active != (xport_hd != 0))
+        {
+            active = xport_hd != 0;
+            hd_clock_reset(&clock, xport_frame(), 1);
+        }
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&clock);
+            input_poll();
+            if ((input_buttons.pad[0] & 0x40) != 0)
+            {
+                finish = 1;
+                break;
+            }
+        }
+        if (!hd_loading_present())
+        {
+            XASSERT(0 && "Mission briefing presentation failed");
+            return;
+        }
+    } while (!finish);
+}
+
 static uint32 game_run(void)
 {
+    HD_CLOCK render_clock;
+    uint64 snapshot_tick = 0;
+    sint32 clock_reset, mode_changed, active;
     static TILE split_divider_tiles[2][2];
     static sint32 split_dividers_registered;
     char filename[64];
@@ -201,6 +284,7 @@ static uint32 game_run(void)
     PSX_RECT clear_rect;
     DRAWENV *draw_env;
     uint32 restart_flag = 0, quit_countdown;
+    uint32 loading = 0;
     FOLLOW_CAMERA *camera0, *camera1, *sel_camera;
     uint32 accumulated_flags;
     TILE *tile;
@@ -312,18 +396,14 @@ restart:
         string = input_replay.mode != 0 ? demo_loading_text : empty_loading_text;
         value2 = 0;
     }
+    loading = 1;
     level_enter(filename, string, value2);
     campaign_release();
     game_clock.sim_tick = 0;
     object_animate_list(0);
     if ((sint8)match_state.mode == 0)
     {
-        video_draw_solid_rect(&match_start_area, 0);
-        font_draw(main_font, match_start_prompt, 16, 192);
-        do
-        {
-            input_poll();
-        } while ((input_buttons.pad[0] & 0x40) == 0);
+        game_loading_wait();
     }
     vehicle1 = level_objects.player[PLAYER_SLOT_1];
     camera1 = 0;
@@ -338,32 +418,79 @@ restart:
     game_clock.vblank_tick = 1;
     match_result.ticks = 0;
     game_clock.frame_count = 0;
+    hd_clock_reset(&render_clock, xport_frame(), 1);
+    active = xport_hd != 0;
+    if (!game_capture_frame(++snapshot_tick, 1, camera0, camera1))
+    {
+        XASSERT(0);
+        goto quit;
+    }
 next_frame:
+    xport_poll();
+    if (active != (xport_hd != 0))
+    {
+        active = xport_hd != 0;
+        if (!loading && hd_game_mode(active) < 0)
+            goto quit;
+        flare_discard();
+        scene_flash_color = 0;
+        hd_clock_reset(&render_clock, xport_frame(), 1);
+        if (!game_capture_frame(++snapshot_tick, 1, camera0, camera1))
+        {
+            XASSERT(0);
+            goto quit;
+        }
+    }
+    ticks = hd_clock_due(&render_clock, xport_frame(), &clock_reset);
+    if (clock_reset && !game_capture_frame(++snapshot_tick, 1, camera0, camera1))
+    {
+        XASSERT(0);
+        goto quit;
+    }
+    if (ticks == 0)
+    {
+        if (!game_present_clock(&render_clock, loading))
+        {
+            XASSERT(0);
+            goto quit;
+        }
+        goto next_frame;
+    }
+    if (loading)
+    {
+        hd_loading_end();
+        loading = 0;
+    }
+    if (input_replay.mode != 0)
+    {
+        /* replay advances two recorded ticks for each serviced field */
+        ticks = (ticks > 2 ? 2 : ticks) * 2;
+    }
+    gpu_frame_begin();
     game_clock.frame_count += 1;
     flags0 = 0;
     accumulated_flags = 0;
-    ticks = 2;
-    if (input_replay.mode == 0)
-        ticks = game_clock.use_vblank_ticks != 0 ? game_clock.vblank_tick - game_clock.sim_tick : 1;
     for (i = 0; i < ticks; ++i)
     {
-        input_poll();
-        game_clock.sim_tick += 1;
-        game_clock.anim_tick = ((uint16)game_clock.sim_tick);
-        object_run_updates(i == ticks - 1 ? ticks : 0);
-        object_run_scheduled(game_clock.sim_tick);
-        col_update();
-        if ((pad_input[0].buttons & 0x800000) != 0)
-            view0 = 3 - view0;
-        if (level_objects.player[PLAYER_SLOT_1] != 0 && (pad_input[1].buttons & 0x800000) != 0)
-            view1 = 3 - view1;
-        flags0 |= input_buttons.pad[0];
-        accumulated_flags |= input_buttons.pad[1];
+        game_tick(i == ticks - 1 ? ticks : 0, &view0, &view1, &flags0, &accumulated_flags);
+        if (!game_capture_frame(++snapshot_tick, 0, camera0, camera1))
+        {
+            XASSERT(0);
+            gpu_frame_end();
+            goto quit;
+        }
+        if (input_replay.mode == 0 || (i & 1) != 0)
+            hd_clock_step(&render_clock);
     }
-    object_animate_list((uint16)game_clock.sim_tick);
     vehicle0 = level_objects.player[PLAYER_SLOT_0];
     a = vehicle0->rigid.object.counter;
     video_state.scene_buffer_idx = 1 - video_state.scene_buffer_idx;
+    mode_changed = hd_game_begin(video_state.split_layout, &video_state.disp_env[video_state.scene_buffer_idx], active);
+    if (mode_changed < 0)
+    {
+        gpu_frame_end();
+        goto quit;
+    }
     if (a == 0)
         view0 = 0;
     else if (view0 == 2 && (vehicle0->rigid.object.flags & 0x1000000) != 0)
@@ -397,6 +524,7 @@ next_frame:
         }
         camera_set_object(target, ((sint16)camera0->mode));
         memcpy(&camera_view.saved_view[0], &camera_view.view, sizeof(camera_view.view));
+        hd_game_view(0, target, camera_view.proj, camera_view.height);
         scene_draw();
         ClearOTagR(ordering, 1);
         if (hud_message_draw(&hud_messages[0], main_font, ordering, ticks) != 0 || overlay != 0)
@@ -425,7 +553,9 @@ next_frame:
         DrawSync(0);
         draw_env = &video_state.draw_env[((video_state.split_layout << 2) - (video_state.scene_buffer_idx - 1))];
         flare_flush(draw_env->clip.x, draw_env->clip.y, ordering);
+        hd_game_ui(ordering, video_state.ordering + 4095);
         frame_submit(&video_state.disp_env[video_state.scene_buffer_idx], &video_state.draw_env[4 * video_state.split_layout + video_state.scene_buffer_idx - 2], ordering, video_state.ordering + 4095);
+        hd_game_ui_end();
         video_select_buffer(1);
         vehicle0 = level_objects.player[PLAYER_SLOT_0];
         val = vehicle0->rigid.object.flags;
@@ -440,16 +570,17 @@ next_frame:
         }
         camera_set_object(target, ((sint16)camera1->mode));
         memcpy(&camera_view.saved_view[1], &camera_view.view, sizeof(camera_view.view));
+        hd_game_view(1, target, camera_view.proj, camera_view.height);
         scene_draw();
         ClearOTagR(ordering, 1);
         if (view0 != 0)
             hud_draw(level_objects.player[PLAYER_SLOT_0], 2 * video_state.split_layout, ordering);
         hud_draw_target_markers(level_objects.player[PLAYER_SLOT_0], &camera_view.saved_view[0], ordering);
         hud_message_draw(&hud_messages[1], main_font, ordering, ticks);
-        frame_wait_for_flip();
         DrawSync(0);
         draw_env = &video_state.draw_env[(4 * video_state.split_layout + video_state.scene_buffer_idx - 2)];
         flare_flush(draw_env->clip.x, draw_env->clip.y, ordering);
+        hd_game_ui(ordering, video_state.ordering + 4095);
         DrawOTag(ordering);
         DrawSync(0);
         if ((sint16)(uint16)pad_input[0].type < 2)
@@ -457,7 +588,9 @@ next_frame:
         if ((sint16)(uint16)pad_input[1].type < 2)
             accumulated_flags |= 0x8000000;
         PutDrawEnv(&video_state.draw_env[4 * video_state.split_layout + video_state.scene_buffer_idx]);
+        hd_game_world(video_state.ordering + 4095);
         DrawOTag(video_state.ordering + 4095);
+        hd_game_ui_end();
     }
     else
     {
@@ -498,6 +631,7 @@ next_frame:
         camera_set_object(target, height);
         video_select_buffer(video_state.scene_buffer_idx);
         camera_set_viewport(320, 240, 160, 120);
+        hd_game_view(0, target, camera_view.proj, camera_view.height);
         scene_draw();
         if (sel_view == 2 && (sel->rigid.object.flags & 0x20000000) == 0)
             hud_draw_indicator(sel);
@@ -534,13 +668,26 @@ next_frame:
             }
             overlay = results_build_overlay(main_font);
         }
-        frame_wait_for_flip();
         DrawSync(0);
         draw_env = &video_state.draw_env[1 - video_state.ot_buffer_idx];
         flare_flush(0, draw_env->clip.y, ordering);
         if ((sint16)(uint16)pad_input[0].type < 2)
             flags0 |= 0x8000000;
+        hd_game_ui(ordering, video_state.ordering + 4095);
         frame_submit(&video_state.disp_env[video_state.scene_buffer_idx], &video_state.draw_env[video_state.ot_buffer_idx], ordering, video_state.ordering + 4095);
+        hd_game_ui_end();
+    }
+    if (!hd_game_finish_og(&video_state.disp_env[1 - video_state.scene_buffer_idx].disp))
+    {
+        XASSERT(0);
+        gpu_frame_end();
+        goto quit;
+    }
+    gpu_frame_end();
+    if (!game_present_clock(&render_clock, loading))
+    {
+        XASSERT(0);
+        goto quit;
     }
     if (overlay != 0)
     {
@@ -582,10 +729,27 @@ next_frame:
         goto next_frame;
     if (input_replay.mode != 0 || pause_menu_run(main_font, (flags0 >> 27 ^ 1) & 1) != 0)
         goto quit;
+    flare_discard();
+    scene_flash_color = 0;
+    hd_clock_reset(&render_clock, xport_frame(), 1);
+    active = xport_hd != 0;
+    if (!game_capture_frame(++snapshot_tick, 1, camera0, camera1))
+    {
+        XASSERT(0);
+        goto quit;
+    }
     goto next_frame;
 quit:
     game_flow.phase = 3;
 cleanup:
+    if (loading)
+    {
+        hd_loading_end();
+        loading = 0;
+    }
+    if (!hd_game_transition_source())
+        XASSERT(0);
+    hd_game_end();
     if (overlay != 0)
         font_overlay_destroy(overlay);
     if (input_replay.mode != 0)
@@ -599,7 +763,6 @@ cleanup:
         match_restore_settings(&match_saved_settings);
         replay_release();
     }
-    frame_wait_for_flip();
     flare_discard();
     audio_stop_voices();
     audio_stop_speech();

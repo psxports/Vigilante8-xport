@@ -4,6 +4,7 @@
 #include "text.h"
 #include "pause.h"
 #include "game.h"
+#include "hd.h"
 
 static const uint8 pause_text_title[] = "PAUSED";
 static const uint8 pause_text_track[] = "CD Track";
@@ -62,28 +63,68 @@ static void pause_track_text(uint8 *text, uint32 number)
     psx_format_arguments(xport_host_ref(text), xport_host_ref((void *)expected), xport_host_ref((void *)text_format_defaults), pause_track_argument, arguments);
 }
 
+static void pause_draw(FONT *font, const uint8 vals[3], uint32 selection, sint32 confirming, uint32 choice, sint32 disconnected, uint32 player)
+{
+    PSX_RECT left = {88, 106, 72, 15}, right = {160, 106, 72, 15};
+    PSX_RECT question = {88, 103, 144, 0};
+    uint8 track_text[8];
+    const uint8 *title = confirming ? pause_text_confirmation : pause_text_title;
+    if (disconnected)
+    {
+        pause_pad_notice[19] = player + 49;
+        title = pause_pad_notice;
+    }
+    video_draw_solid_rect(&pause_panel, 0);
+    video_draw_border(&pause_panel, 0xFFFFFF);
+    video_draw_line(88, 102, 232, 102, 0x808080);
+    pause_heading_color(font);
+    font_draw_aligned(font, title, &pause_heading, 2, 0, 0);
+    if (confirming)
+    {
+        question.h = pause_panel.h - 22;
+        pause_choice_color(font, choice == 0);
+        font_draw_aligned(font, game_text_yes, &question, 8, 0, 0);
+        pause_choice_color(font, choice != 0);
+        font_draw_aligned(font, game_text_no, &question, 9, 0, 0);
+        return;
+    }
+    pause_choice_color(font, selection == 0);
+    pause_track_text(track_text, vals[0] + 1);
+    font_draw_aligned(font, pause_text_track, &left, 0, 0, 0);
+    font_draw_aligned(font, track_text, &right, 2, 0, 0);
+    pause_arrows(font, &right);
+    if (video_state.split_layout != 0)
+    {
+        right.y += 16;
+        left.y = right.y;
+        pause_choice_color(font, selection == 1);
+        font_draw_aligned(font, pause_text_split, &left, 0, 0, 0);
+        font_draw_aligned(font, vals[1] != 0 ? pause_text_vertical : pause_text_horizontal, &right, 2, 0, 0);
+        pause_arrows(font, &right);
+    }
+    right.y += 16;
+    left.y = right.y;
+    pause_choice_color(font, selection == 2 && vals[2] == 0);
+    font_draw_aligned(font, pause_text_quit, &left, 0, 0, 0);
+    pause_choice_color(font, selection == 2 && vals[2] != 0);
+    font_draw_aligned(font, pause_text_resume, &right, 1, 0, 0);
+}
+
 uint32 pause_menu_run(FONT *font, uint32 player)
 {
-    PSX_RECT left, right = {160, 0, 72, 15}, question, divider;
+    PSX_RECT divider;
     SpuVoiceAttr voice = {0};
     uint16 pitches[24];
-    uint8 vals[3], limits[3], track_text[8];
-    uint32 selection = 2, input, idx;
-    const uint8 *text;
-    DRAWENV *environment;
-    const PAD_INPUT *pad;
-    uint32 choice, split, result;
+    uint8 vals[3], limits[3];
+    uint32 selection = 2, input = 0, idx, choice = 1, split, result, due, step;
+    sint32 dirty = 1, confirming = 0, disconnected = 0, reset, paused = 0;
+    HD_CLOCK clock;
     FUNCTION_MARKER(0x80012A90, "SLUS_005.10");
-    left.x = (sint16)(pause_panel.x + 8);
     vals[0] = audio_playback.music_track;
     vals[1] = (uint8)video_state.split_layout - 1;
-    limits[0] = audio_playback.music_track_count;
-    left.y = 0;
-    left.w = 72;
-    left.h = 15;
     vals[2] = 1;
-    limits[1] = 2;
-    limits[2] = 2;
+    limits[0] = audio_playback.music_track_count;
+    limits[1] = limits[2] = 2;
     audio_pause_music();
     for (idx = 0; idx < 24; ++idx)
     {
@@ -92,132 +133,115 @@ uint32 pause_menu_run(FONT *font, uint32 player)
         pitches[idx] = voice.pitch;
         SpuSetVoicePitch(idx, 0);
     }
-    frame_wait_for_flip();
-    environment = &video_state.draw_env[1 - video_state.scene_buffer_idx];
-    PutDrawEnv(environment);
-    pause_panel.h = video_state.split_layout != 0 ? 76 : 60;
-    video_draw_solid_rect(&pause_panel, 0);
-    video_draw_border(&pause_panel, 0xFFFFFF);
-    video_draw_line(88, 102, 232, 102, 0x808080);
-    pause_heading_color(font);
-    font_set_mode(font, 1);
-    font_draw_aligned(font, pause_text_title, &pause_heading, 2, 0, 0);
-redraw:
-    right.y = (sint16)(pause_panel.y + 24);
-    left.y = right.y;
-    pause_choice_color(font, (selection & 255) == 0);
-    pause_track_text(track_text, vals[0] + 1);
-    font_draw_aligned(font, pause_text_track, &left, 0, 0, 0);
-    video_draw_solid_rect(&right, 0);
-    font_draw_aligned(font, track_text, &right, 2, 0, 0);
-    pause_arrows(font, &right);
-    if (video_state.split_layout != 0)
+    if (!hd_pause_begin())
     {
-        right.y = (sint16)(right.y + 16);
-        left.y = right.y;
-        pause_choice_color(font, (selection & 255) == 1);
-        font_draw_aligned(font, pause_text_split, &left, 0, 0, 0);
-        video_draw_solid_rect(&right, 0);
-        text = vals[1] != 0 ? pause_text_vertical : pause_text_horizontal;
-        font_draw_aligned(font, text, &right, 2, 0, 0);
-        pause_arrows(font, &right);
+        XASSERT(0);
+        vals[2] = 0;
+        goto finish;
     }
-    right.y = (sint16)(right.y + 16);
-    left.y = right.y;
-    pause_choice_color(font, (selection & 255) == 2 && vals[2] == 0);
-    font_draw_aligned(font, pause_text_quit, &left, 0, 0, 0);
-    pause_choice_color(font, (selection & 255) == 2 && vals[2] != 0);
-    font_draw_aligned(font, pause_text_resume, &right, 1, 0, 0);
-    pad = &pad_input[player];
+    paused = 1;
+    pause_panel.h = video_state.split_layout != 0 ? 76 : 60;
+    font_set_mode(font, 1);
+    hd_clock_reset(&clock, xport_frame(), 1);
     for (;;)
     {
-        VSync(0);
-        input_poll();
-        input = input_buttons.pad[player];
-        if (pad->type < 2)
+        xport_poll();
+        if (hd_pause_mode())
         {
-            pause_pad_notice[19] = player + 49;
-            pause_heading_color(font);
-            video_draw_solid_rect(&pause_heading, 0);
-            font_draw_aligned(font, pause_pad_notice, &pause_heading, 2, 0, 0);
-            do
-            {
-                input_poll();
-            } while (pad->type < 2);
-            video_draw_solid_rect(&pause_heading, 0);
-            font_draw_aligned(font, pause_text_title, &pause_heading, 2, 0, 0);
-            break;
+            dirty = 1;
+            hd_clock_reset(&clock, xport_frame(), 1);
         }
-        if ((input & 0xF8400000) != 0)
-            break;
-    }
-    if ((input & 0x08000000) != 0)
-        goto finish;
-    if ((input & 0x10000000) != 0 && (selection & 255) != 0)
-    {
-        selection -= 1;
-        if (video_state.split_layout == 0)
-            selection = 0;
-    }
-    if ((input & 0x40000000) != 0 && (selection & 255) < 2)
-    {
-        selection += 1;
-        if (video_state.split_layout == 0)
-            selection = 2;
-    }
-    idx = selection & 255;
-    if ((sint32)input < 0)
-    {
-        if (vals[idx] != 0)
-            vals[idx] -= 1;
-        else
-            vals[idx] = limits[idx] != 0 ? limits[idx] - 1 : 0;
-    }
-    if ((input & 0x20000000) != 0)
-        vals[idx] = vals[idx] < limits[idx] - 1 ? vals[idx] + 1 : 0;
-    if (idx == 0 && audio_playback.media_format >= 2 && (input & 0xA0000000) != 0)
-        audio_play_music(vals[0]);
-    if ((input & 0x00400000) == 0 || (selection & 255) != 2)
-        goto redraw;
-    question.x = 88;
-    question.y = 103;
-    question.w = 144;
-    question.h = (sint16)(pause_panel.h - 22);
-    choice = 1;
-    if (vals[2] != 0)
-        goto finish;
-    pause_heading_color(font);
-    video_draw_solid_rect(&pause_heading, 0);
-    video_draw_solid_rect(&question, 0);
-    font_draw_aligned(font, pause_text_confirmation, &pause_heading, 2, 0, 0);
-    do
-    {
-        pause_choice_color(font, choice == 0);
-        font_draw_aligned(font, game_text_yes, &question, 8, 0, 0);
-        pause_choice_color(font, choice != 0);
-        font_draw_aligned(font, game_text_no, &question, 9, 0, 0);
-        do
+        due = hd_clock_due(&clock, xport_frame(), &reset);
+        for (step = 0; step < due; ++step)
         {
+            hd_clock_step(&clock);
             input_poll();
             input = input_buttons.pad[player];
-        } while ((input & 0xA8400000) == 0);
-        if ((sint32)input < 0)
-            choice = 0;
-        if ((input & 0x20000000) != 0)
-            choice = 1;
-    } while ((input & 0x08400000) == 0);
-    if (choice != 0 && (input & 0x08000000) == 0)
-    {
-        video_draw_solid_rect(&pause_heading, 0);
-        video_draw_solid_rect(&question, 0);
-        pause_heading_color(font);
-        font_draw_aligned(font, pause_text_title, &pause_heading, 2, 0, 0);
-        goto redraw;
+            if (pad_input[player].type < 2)
+            {
+                dirty |= !disconnected;
+                disconnected = 1;
+                continue;
+            }
+            if (disconnected)
+            {
+                disconnected = 0;
+                dirty = 1;
+                continue;
+            }
+            if ((input & 0x08000000) != 0)
+            {
+                vals[2] = 1;
+                goto finish;
+            }
+            if (confirming)
+            {
+                if ((sint32)input < 0)
+                    choice = 0;
+                if ((input & 0x20000000) != 0)
+                    choice = 1;
+                if ((input & 0x00400000) != 0)
+                {
+                    if (choice == 0)
+                        goto finish;
+                    confirming = 0;
+                }
+                dirty |= (input & 0xA0400000) != 0;
+                continue;
+            }
+            if ((input & 0xF0400000) == 0)
+                continue;
+            dirty = 1;
+            if ((input & 0x10000000) != 0 && selection != 0)
+                selection = video_state.split_layout == 0 ? 0 : selection - 1;
+            if ((input & 0x40000000) != 0 && selection < 2)
+                selection = video_state.split_layout == 0 ? 2 : selection + 1;
+            if ((sint32)input < 0)
+                vals[selection] = vals[selection] != 0 ? vals[selection] - 1 : limits[selection] != 0 ? limits[selection] - 1 : 0;
+            if ((input & 0x20000000) != 0)
+                vals[selection] = vals[selection] < limits[selection] - 1 ? vals[selection] + 1 : 0;
+            if (selection == 0 && audio_playback.media_format >= 2 && (input & 0xA0000000) != 0)
+                audio_play_music(vals[0]);
+            if ((input & 0x00400000) != 0 && selection == 2)
+            {
+                if (vals[2] != 0)
+                    goto finish;
+                confirming = 1;
+                choice = 1;
+            }
+        }
+        if (dirty)
+        {
+            if (!hd_pause_ui_begin(&video_state.draw_env[1 - video_state.scene_buffer_idx]))
+            {
+                XASSERT(0);
+                vals[2] = 0;
+                goto finish;
+            }
+            pause_draw(font, vals, selection, confirming, choice, disconnected, player);
+            if (!hd_pause_ui_end())
+            {
+                XASSERT(0);
+                vals[2] = 0;
+                goto finish;
+            }
+            dirty = 0;
+        }
+        if (!hd_pause_present())
+        {
+            XASSERT(0);
+            vals[2] = 0;
+            goto finish;
+        }
     }
 finish:
+    if (paused)
+    {
+        if (vals[2] == 0 && !hd_pause_transition_source())
+            XASSERT(0);
+        hd_pause_end();
+    }
     font_set_mode(font, 35);
-    if ((input & 0x08000000) != 0)
-        vals[2] = 1;
     if (vals[2] != 0)
     {
         for (idx = 0; idx < 24; ++idx)

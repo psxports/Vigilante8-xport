@@ -32,20 +32,6 @@ void video_defer_packets(void *allocation);
 void video_release_deferred(uint32 idx);
 void video_discard_deferred(void);
 
-typedef struct FRAME_CALLBACKS
-{
-    PsxInterruptCallback flip_prev;
-    PsxInterruptCallback transition_prev;
-    DISPENV *disp;
-    uint32 *ordering;
-    uint32 flipped;
-    uint32 drawn;
-} FRAME_CALLBACKS;
-
-extern FRAME_CALLBACKS frame_callbacks;
-
-void frame_flip(void);
-uint32 frame_wait_for_flip(void);
 void frame_submit(DISPENV *disp, DRAWENV *draw, uint32 *ordering, uint32 *end);
 
 typedef struct SCREEN_CAPTURE
@@ -64,6 +50,8 @@ void scr_capture_draw(SCREEN_CAPTURE *capture, uint32 disp);
 uint32 scr_capture_restore(const SCREEN_CAPTURE *capture);
 uint32 scr_capture_destroy(SCREEN_CAPTURE *capture, uint32 result);
 
+typedef sint32 (*BITMAP_OUTPUT)(void *context, const PSX_RECT *rect, const void *pixels, uint32 bytes);
+sint32 bitmap_decode_to(const void *asset, uint32 bytes_available, const PSX_RECT *src, const PSX_RECT *clip, uint32 flags, BITMAP_OUTPUT output, void *context);
 uint32 bitmap_draw(const void *asset, uint32 bytes_available, const PSX_RECT *src, const PSX_RECT *clip, uint32 flags);
 uint32 bitmap_draw_img(const void *asset, uint32 bytes, uint32 x, uint32 y, const PSX_RECT *clip, uint32 flags);
 

@@ -253,6 +253,7 @@ uint32 object_append_child(OBJECT *parent, OBJECT *child)
 {
     OBJECT *node, *next;
     FUNCTION_MARKER(0x8001D4F0, "SLUS_005.10");
+    hd_transform_reset(&child->hd_transform);
     node = parent->child;
     if (node == NULL)
     {
@@ -459,6 +460,7 @@ OBJECT *object_detach(OBJECT *object)
         sibling->back = parent;
     object->next = NULL;
     object->back = NULL;
+    hd_transform_reset(&object->hd_transform);
     return object;
 }
 
@@ -477,6 +479,7 @@ OBJECT *object_parent(const OBJECT *object)
 OBJECT_NODE *object_register(OBJECT *object)
 {
     FUNCTION_MARKER(0x800202F4, "SLUS_005.10");
+    hd_transform_reset(&object->hd_transform);
     if ((object->flags & 4) != 0)
         object_list_add(&object_animated, object);
     if ((object->flags & 0x80) != 0)
@@ -2232,6 +2235,29 @@ static void object_update_ground_model(OBJECT *object)
     scale.z = ground->scale_z;
     object_scale_ground_matrix(&object->matrix, scale.v, &scaled);
     MulMatrix0(&slope, &scaled, &ground->matrix);
+}
+
+sint32 object_ground_snapshot(const OBJECT *object, MATRIX *output)
+{
+    OBJECT sample;
+    GROUND_MODEL ground;
+    PsxGteContext context;
+    if (object == NULL || output == NULL || (object->flags & 8) == 0 || object->slot.ground == NULL || object->slot.ground->model == NULL)
+        return 0;
+    if ((object->flags & 0x200) != 0)
+    {
+        *output = object->slot.ground->matrix;
+        return 1;
+    }
+    sample = *object;
+    ground = *object->slot.ground;
+    ground.matrix = (MATRIX){0};
+    sample.slot.ground = &ground;
+    psx_gte_save_context(&context);
+    object_update_ground_model(&sample);
+    psx_gte_restore_context(&context);
+    *output = ground.matrix;
+    return 1;
 }
 
 void scene_draw_directional_model(const OBJECT *object, const SVECTOR *light, uint32 *ordering)

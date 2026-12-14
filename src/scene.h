@@ -54,6 +54,13 @@ void flare_discard(void);
 void flare_enqueue(uint32 scr, uint32 *ordering, const MODEL_SOURCE_PRIM *src, POLY_FT4 *packets);
 void flare_flush(sint32 x, sint32 y, uint32 *ordering);
 
+typedef struct SCENE_FLARES SCENE_FLARES;
+struct GpuRasterState;
+void flare_snapshot_free(SCENE_FLARES *snapshot);
+SCENE_FLARES *flare_snapshot_copy(const SCENE_FLARES *source, const struct GpuRasterState *raster);
+sint32 flare_snapshot_draw(SCENE_FLARES *snapshot);
+sint32 flare_snapshot_flash(const SCENE_FLARES *snapshot);
+
 void scene_draw(void);
 uint32 scene_init(uint32 mode);
 

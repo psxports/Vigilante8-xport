@@ -123,6 +123,8 @@ typedef struct MODEL_PRIM_FORMAT
 
 extern const MODEL_PRIM_FORMAT model_prim_formats[MODEL_BUILD_COUNT];
 
+typedef struct HD_MODEL_STATE HD_MODEL_STATE;
+
 typedef struct MODEL
 {
     uint16 flags;
@@ -142,6 +144,7 @@ typedef struct MODEL
     uint16 material_base;
     uint32 material_count;
     TEXTURE **materials;
+    HD_MODEL_STATE *hd;
 } MODEL;
 
 MODEL *model_create(RESOURCE *res, uint32 idx);
@@ -169,12 +172,15 @@ uint32 model_draw_prepare(void);
 /* recursive SDK scratch remains a temporary boundary */
 uint32 model_clip_triangle(MODEL_CLIP_MODE mode, const MODEL *model, const MODEL_SOURCE_PRIM *prim, const uint8 *packet, uint32 color, uint32 n_offset, uint32 ordering_base, uint32 ordering_shift, uint32 *host_ordering);
 
+typedef struct HD_GROUND_STATE HD_GROUND_STATE;
+
 typedef struct GROUND_MODEL
 {
     MODEL *model;
     MATRIX matrix;
     sint32 scale_x;
     sint32 scale_z;
+    HD_GROUND_STATE *hd;
 } GROUND_MODEL;
 
 GROUND_MODEL *ground_model_create(MODEL *model, sint32 x, sint32 z);

@@ -3,6 +3,7 @@
 
 #include "game.h"
 #include "asset_stream.h"
+#include "transition.h"
 
 typedef struct ASSET_STREAM
 {
@@ -41,6 +42,7 @@ uint8 *asset_read_file(const char *filename, uint32 *bytes)
     uint32 character;
     if (filename == NULL || bytes == NULL)
         return NULL;
+    transition_poll();
     for (idx = 0; filename[idx] != 0; ++idx)
     {
         if (idx + 1 >= sizeof(path))
@@ -62,6 +64,7 @@ uint8 *asset_read_file(const char *filename, uint32 *bytes)
         return NULL;
     }
     *bytes = (uint32)len;
+    transition_poll();
     return data;
 }
 
