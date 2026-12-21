@@ -64,7 +64,7 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <DisableSpecificWarnings>4100;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;FULL_NAME="Vigilante 8";WND_TITLE="Vigilante 8 (xport)";WND_WIDTH=960;WND_HEIGHT=720;FIELD_RATE=60;MDEC_CUSTOM=1;XPORT_PAD_STATE_PSYQ43;XPORT_NATIVE_CD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;FULL_NAME="Vigilante 8";WND_TITLE="Vigilante 8 (xport)";WND_WIDTH=960;WND_HEIGHT=720;FIELD_RATE=60;MDEC_CUSTOM=1;XPORT_PAD_STATE_PSYQ43;XPORT_NATIVE_CD=1;XPORT_PAD_DEFAULT_ANALOG=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)..\..;$(ProjectDir)..\..\..\..\xport\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>CompileAsC</CompileAs>
       <Optimization>Disabled</Optimization>
@@ -87,7 +87,7 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <DisableSpecificWarnings>4100;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;FULL_NAME="Vigilante 8";WND_TITLE="Vigilante 8 (xport)";WND_WIDTH=960;WND_HEIGHT=720;FIELD_RATE=60;MDEC_CUSTOM=1;XPORT_PAD_STATE_PSYQ43;XPORT_NATIVE_CD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;FULL_NAME="Vigilante 8";WND_TITLE="Vigilante 8 (xport)";WND_WIDTH=960;WND_HEIGHT=720;FIELD_RATE=60;MDEC_CUSTOM=1;XPORT_PAD_STATE_PSYQ43;XPORT_NATIVE_CD=1;XPORT_PAD_DEFAULT_ANALOG=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)..\..;$(ProjectDir)..\..\..\..\xport\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>CompileAsC</CompileAs>
       <Optimization>MaxSpeed</Optimization>

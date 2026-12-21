@@ -1,19 +1,23 @@
 #include "hd.h"
+#include "hd_flares.h"
+#include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
-#include <float.h>
 #ifdef _MSC_VER
     #pragma function(fmod)
 #endif
-#include "psx_gpu.h"
-#include "vid_psx_sampling.h"
-#include "resource.h"
-#include "object.h"
-#include "game.h"
-#include "road.h"
-#include "hud.h"
+#include "camera.h"
 #include "dll/skiresrt.h"
+#include "game.h"
+#include "hud.h"
+#include "object.h"
+#include "psx_gpu.h"
+#include "resource.h"
+#include "road.h"
+#include "vehicle.h"
+#include "vid_psx_sampling.h"
+#include "vid_shadow.h"
 
 typedef enum HD_SHADER_KIND
 {
@@ -27,18 +31,74 @@ typedef enum HD_SHADER_KIND
     HD_SHADER_FLASH,
     HD_SHADER_MASK,
     HD_SHADER_BACKGROUND,
+    HD_SHADER_SHADOW,
+    HD_SHADER_FLARE_VISIBILITY,
+    HD_SHADER_COPY,
     HD_SHADER_COUNT
 } HD_SHADER_KIND;
 
 static VID_SHADER *hd_shaders[HD_SHADER_COUNT];
 static sint32 hd_shaders_ready;
 
+enum
+{
+    HD_SHADOW_SIZE = 1024,
+    HD_SHADOW_CARS = 8
+};
+
+static struct
+{
+    VID_TARGET *depth;
+    VID_TEXTURE *records;
+    MATRIXF projection[HD_SHADOW_CARS];
+    const OBJECT *caster[HD_SHADOW_CARS];
+    uint32 count;
+    sint32 ready;
+} hd_shadows;
+
+#define HD_SHADOW_FRAGMENT \
+    "uniform highp sampler2DArrayShadow uAux3;uniform highp sampler2D " \
+    "uAux4;\n" VID_SHADOW_SAMPLING_GLSL "float hdShadowVisibility(){if(uDraw[26].x==0.0||uParams[0].w!=0.0)return " \
+    "1.0;" \
+    "vec4 v=vec4(vAtmospherePoint,1.0);vec4 " \
+    "world=vec4(dot(uDraw[23],v),dot(uDraw[24],v),dot(uDraw[25],v),1.0);" \
+    "float visibility=1.0;for(int " \
+    "layer=0;layer<8;++layer){if(layer>=int(uDraw[26].z))break;" \
+    "vec3 " \
+    "p=vec3(dot(texelFetch(uAux4,ivec2(0,layer),0),world),dot(texelFetch(uAux4," \
+    "ivec2(1,layer),0),world),dot(texelFetch(uAux4,ivec2(2,layer),0),world))*0." \
+    "5+0.5;" \
+    "vec2 gradient=vidShadowGradient(dFdx(p),dFdy(p));" \
+    "if(p.z<=0.0||p.z>=1.0||any(lessThan(p.xy,vec2(0.002)))||any(greaterThan(p." \
+    "xy,vec2(0.998))))continue;" \
+    "p.z-=0.0006;float " \
+    "value=vidShadowTent3Array(uAux3,p,float(layer),vec2(1.0/" \
+    "1024.0),clamp(gradient,vec2(-0.1),vec2(0.1)));" \
+    "float " \
+    "edge=smoothstep(0.002,0.008,min(min(p.x,p.y),min(1.0-p.x,1.0-p.y)));" \
+    "visibility=min(visibility,mix(1.0,value,edge));}" \
+    "return 1.0-uDraw[26].x*(1.0-visibility);}\n"
+
+static void hd_shadow_uniforms(float uniforms[27][4], const HD_MODEL_DRAW *draw)
+{
+    for (uint32 row = 0; row < 3; ++row)
+    {
+        memcpy(uniforms[23 + row], draw->shadow_world.m[row], sizeof(float) * 3);
+        uniforms[23 + row][3] = draw->shadow_world.t[row];
+    }
+    uniforms[26][0] = draw->shadows && hd_shadows.ready ? 0.475f : 0;
+    uniforms[26][1] = (float)draw->shadow_depth;
+    uniforms[26][2] = (float)hd_shadows.count;
+}
+
 /* camera-space distance is radial for the rigid render camera */
 #define HD_ATMOSPHERE_FRAGMENT \
-    "uniform vec4 uDraw[23];in vec3 vAtmospherePoint;\n" \
-    "vec3 hdAtmosphere(vec3 color){if(uDraw[20].w==0.0)return color;\n" \
+    "uniform vec4 uDraw[28];in vec3 vAtmospherePoint;\n" HD_SHADOW_FRAGMENT "vec3 hdAtmosphere(vec3 " \
+    "color){color*=hdShadowVisibility();if(uDraw[20].w==0.0)return color;\n" \
     "float distance=max(length(vAtmospherePoint),1.0);\n" \
-    "vec2 cue=clamp((uDraw[19].yw+uDraw[19].xz/distance)/4096.0,vec2(0.0),vec2(1.0));if(uDraw[21].w!=0.0)cue.x*=cue.x;\n" \
+    "vec2 " \
+    "cue=clamp((uDraw[19].yw+uDraw[19].xz/distance)/" \
+    "4096.0,vec2(0.0),vec2(1.0));if(uDraw[21].w!=0.0)cue.x*=cue.x;\n" \
     "if(uParams[0].w!=0.0)return color*(1.0-cue.x)*(1.0-cue.y);\n" \
     "return mix(mix(color,uDraw[20].rgb,cue.x),uDraw[21].rgb,cue.y);}\n"
 
@@ -47,14 +107,15 @@ static HD_ATMOSPHERE hd_world_atmosphere(VEC3F color, VEC3F horizon)
     HD_ATMOSPHERE fog = {0};
     fog.color = color;
     fog.horizon = horizon;
-    /* one radial transition at the source far-fog distances, without a projection clamp */
+    /* one radial transition at the source far-fog distances, without a projection
+   * clamp */
     fog.far_a = -5242880.0f * 4096;
     fog.far_b = 8192;
     fog.enabled = 1;
     return fog;
 }
 
-static void hd_atmosphere_uniforms(float uniforms[23][4], const HD_MODEL_DRAW *draw)
+static void hd_atmosphere_uniforms(float uniforms[27][4], const HD_MODEL_DRAW *draw)
 {
     const HD_ATMOSPHERE *fog = &draw->atmosphere;
     uniforms[19][0] = fog->near_a;
@@ -76,82 +137,131 @@ static const char hd_model_vertex_shader[] = "layout(location=0) in vec4 aPos;\n
                                              "layout(location=1) in vec2 aUV;\n"
                                              "layout(location=2) in vec4 aColor;\n"
                                              "layout(location=3) in vec4 aNormal;\n"
-                                             "layout(location=4) in vec4 aExtra;uniform sampler2D uAux0;uniform sampler2D uAux2;uniform highp usampler2D uAux1;\n"
+                                             "layout(location=4) in vec4 aExtra;uniform sampler2D uAux0;uniform "
+                                             "sampler2D uAux2;uniform highp usampler2D uAux1;\n"
                                              "layout(location=5) in uvec4 aTexture;\n"
                                              "layout(location=6) in uvec2 aRegion;\n"
                                              "flat out uvec4 vTexture;flat out uvec4 vRegion;\n"
-                                             "uniform vec4 uDraw[23];out vec3 vAtmospherePoint;\n"
+                                             "uniform vec4 uDraw[28];uniform sampler2D uAux5;out vec3 "
+                                             "vAtmospherePoint;\n"
                                              "out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
                                              "float hdRatio(float a,float z){bool swap=abs(a)<abs(z);float d=swap?z:a;\n"
                                              "return d==0.0?-1.0:128.0*(swap?a:z)/d;}\n"
                                              "vec3 hdMotion(vec3 source,float id){if(uDraw[4].w==0.0)return source;\n"
                                              "ivec2 size=textureSize(uAux0,0),p=ivec2(int(id)%size.x,int(id)/size.x);\n"
-                                             "return mix(texelFetch(uAux0,p,0).xyz,texelFetch(uAux0,p+ivec2(0,size.y/2),0).xyz,clamp(uDraw[4].y,0.0,1.0));}\n"
-                                             "vec3 hdView(vec3 source){vec4 p=vec4(source*uDraw[3].w,1.0);return vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));}\n"
-                                             "vec4 hdClip(vec3 p){float n=uDraw[3].z,f=uDraw[4].x;return vec4(p.x*uDraw[3].x+p.z*uDraw[12].x,-p.y*uDraw[3].y+p.z*uDraw[12].y,p.z*(f+n)/(f-n)-2.0*f*n/(f-n),p.z);}\n"
+                                             "return "
+                                             "mix(texelFetch(uAux0,p,0).xyz,texelFetch(uAux0,p+ivec2(0,size.y/"
+                                             "2),0).xyz,clamp(uDraw[4].y,0.0,1.0));}\n"
+                                             "vec3 hdView(vec3 source){vec4 p=vec4(source*uDraw[3].w,1.0);return "
+                                             "vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));}\n"
+                                             "vec4 hdClip(vec3 p){float n=uDraw[3].z,f=uDraw[4].x;return "
+                                             "vec4(p.x*uDraw[3].x+p.z*uDraw[12].x,-p.y*uDraw[3].y+p.z*uDraw[12].y,p.z*("
+                                             "f+n)/(f-n)-2.0*f*n/(f-n),p.z);}\n"
                                              "void main(){vAtmospherePoint=vec3(0.0);\n"
                                              "if(aNormal.w==3.0||aNormal.w==4.0){\n"
-                                             "vAtmospherePoint=vec3(0.0);vColor=vec4(1.0);vUV=vec2(0.0);vDepth=0.0;vFog=vec2(0.0);vTexture=uvec4(0u);vRegion=uvec4(0u,0u,1u,1u);\n"
+                                             "vAtmospherePoint=vec3(0.0);vColor=vec4(1.0);vUV=vec2(0.0);vDepth=0.0;vFog="
+                                             "vec2(0.0);vTexture=uvec4(0u);vRegion=uvec4(0u,0u,1u,1u);\n"
                                              "gl_Position=vec4(0.0,0.0,-2.0,1.0);\n"
-                                             "if((aNormal.w==4.0&&uDraw[7].w!=1.0)||(aNormal.w==3.0&&uDraw[7].w!=2.0))return;\n"
-                                             "vec3 p=hdView(hdMotion(aPos.xyz,aExtra.z));if(p.z<uDraw[3].z||p.z>uDraw[4].x)return;\n"
-                                             "vec2 projected=vec2(p.x*uDraw[3].x,-p.y*uDraw[3].y)/p.z+uDraw[12].xy;int lane=int(aExtra.w);\n"
+                                             "if((aNormal.w==4.0&&uDraw[7].w!=1.0)||(aNormal.w==3.0&&uDraw[7].w!=2.0))"
+                                             "return;\n"
+                                             "vec3 "
+                                             "p=hdView(hdMotion(aPos.xyz,aExtra.z));if(p.z<uDraw[3].z||p.z>uDraw[4].x)"
+                                             "return;\n"
+                                             "vec2 projected=vec2(p.x*uDraw[3].x,-p.y*uDraw[3].y)/p.z+uDraw[12].xy;int "
+                                             "lane=int(aExtra.w);\n"
                                              "vec2 signCorner=vec2((lane&1)==0?-1.0:1.0,(lane&2)==0?-1.0:1.0);\n"
                                              "if(aNormal.w==4.0){vec2 size=vec2(uDraw[5].w,uDraw[6].w);\n"
                                              "vec2 pixel=floor(vec2(uDraw[10].w,uDraw[11].w)*size);\n"
-                                             "vec2 center=vec2((pixel.x+0.5)/size.x*2.0-1.0,1.0-(pixel.y+0.5)/size.y*2.0);\n"
-                                             "p.z=max(uDraw[3].z,p.z-uDraw[12].w);gl_Position=hdClip(p);gl_Position.xy=(center+signCorner/size)*gl_Position.w;return;}\n"
-                                             "vec2 size=vec2(uDraw[8].w,uDraw[9].w),delta=projected*vec2(1.0,-1.0)*size*0.5;\n"
-                                             "float distance=length(delta);vec2 direction=distance>0.000001?delta/distance:vec2(1.0,0.0);\n"
+                                             "vec2 "
+                                             "center=vec2((pixel.x+0.5)/size.x*2.0-1.0,1.0-(pixel.y+0.5)/size.y*2.0);\n"
+                                             "p.z=max(uDraw[3].z,p.z-uDraw[12].w);gl_Position=hdClip(p);gl_Position.xy=("
+                                             "center+signCorner/size)*gl_Position.w;return;}\n"
+                                             "if(uDraw[27].y<0.5||texelFetch(uAux5,ivec2(int(uDraw[27].x),0),0).r<0.5)"
+                                             "return;\n"
+                                             "vec2 "
+                                             "size=vec2(uDraw[8].w,uDraw[9].w),delta=projected*vec2(1.0,-1.0)*size*0.5;"
+                                             "\n"
+                                             "float distance=length(delta);vec2 "
+                                             "direction=distance>0.000001?delta/distance:vec2(1.0,0.0);\n"
                                              "vec2 extent=(vec2(aRegion)-1.0)*0.5;vec2 along=signCorner*extent;\n"
-                                             "vec2 point=delta*(aExtra.y/4096.0)+vec2(direction.x*along.x-direction.y*along.y,direction.y*along.x+direction.x*along.y);\n"
+                                             "vec2 "
+                                             "point=delta*(aExtra.y/"
+                                             "4096.0)+vec2(direction.x*along.x-direction.y*along.y,direction.y*along.x+"
+                                             "direction.x*along.y);\n"
                                              "gl_Position=vec4(point/size*vec2(2.0,-2.0),0.0,1.0);\n"
                                              "vUV=(signCorner+1.0)*0.5*(vec2(aRegion)-1.0)+0.5;\n"
-                                             "vTexture=aTexture;vRegion=uvec4(aTexture.w&255u,aTexture.w>>8,aRegion);return;}\n"
-                                             "if(aNormal.w==2.0){vColor=aColor/255.0;vUV=vec2(0.0);vDepth=0.0;vFog=vec2(0.0);vTexture=uvec4(0u);vRegion=uvec4(0u,0u,1u,1u);\n"
-                                             "vec3 p=hdView(hdMotion(aPos.xyz,aExtra.z)),q=hdView(hdMotion(aNormal.xyz,aExtra.w));float nearZ=max(uDraw[3].z,uDraw[10].w);\n"
+                                             "vTexture=aTexture;vRegion=uvec4(aTexture.w&255u,aTexture.w>>8,aRegion);"
+                                             "return;}\n"
+                                             "if(aNormal.w==2.0){vColor=aColor/"
+                                             "255.0;vUV=vec2(0.0);vDepth=0.0;vFog=vec2(0.0);vTexture=uvec4(0u);vRegion="
+                                             "uvec4(0u,0u,1u,1u);\n"
+                                             "vec3 "
+                                             "p=hdView(hdMotion(aPos.xyz,aExtra.z)),q=hdView(hdMotion(aNormal.xyz,"
+                                             "aExtra.w));float nearZ=max(uDraw[3].z,uDraw[10].w);\n"
                                              "if(p.z<nearZ&&q.z<nearZ){gl_Position=vec4(0.0,0.0,-2.0,1.0);return;}\n"
                                              "if(p.z<nearZ)p=mix(p,q,(nearZ-p.z)/(q.z-p.z));\n"
                                              "if(q.z<nearZ)q=mix(q,p,(nearZ-q.z)/(p.z-q.z));\n"
-                                             "vec4 a=hdClip(p),b=hdClip(q);vec2 size=max(vec2(uDraw[5].w,uDraw[6].w),vec2(1.0));\n"
+                                             "vec4 a=hdClip(p),b=hdClip(q);vec2 "
+                                             "size=max(vec2(uDraw[5].w,uDraw[6].w),vec2(1.0));\n"
                                              "vec2 delta=(b.xy/b.w-a.xy/a.w)*size;float length=length(delta);\n"
                                              "vec2 normal=length>0.000001?vec2(-delta.y,delta.x)/length:vec2(0.0,1.0);\n"
+                                             "float width=uDraw[9].w>0.0?max(1.0,size.y/uDraw[9].w):1.0;\n"
                                              "int lane=int(aExtra.y);gl_Position=(lane&1)==0?a:b;\n"
-                                             "gl_Position.xy+=normal*(((lane&2)==0)?1.0:-1.0)/size*gl_Position.w;\n"
-                                             "if(length<=0.000001)gl_Position.x+=(((lane&1)==0)?-1.0:1.0)/size.x*gl_Position.w;\n"
+                                             "gl_Position.xy+=normal*(((lane&2)==0)?width:-width)/size*gl_Position.w;\n"
+                                             "if(length<=0.000001)gl_Position.x+=(((lane&1)==0)?-width:width)/"
+                                             "size.x*gl_Position.w;\n"
                                              "vAtmospherePoint=(lane&1)==0?p:q;vDepth=gl_Position.w;return;}\n"
                                              "vec3 source=aPos.xyz;\n"
-                                             "if(uDraw[4].w!=0.0){ivec2 size=textureSize(uAux0,0);int id=int(aExtra.z);\n"
+                                             "if(uDraw[4].w!=0.0){ivec2 size=textureSize(uAux0,0);int "
+                                             "id=int(aExtra.z);\n"
                                              "ivec2 at=ivec2(id%size.x,id/size.x);\n"
-                                             "source=mix(texelFetch(uAux0,at,0).xyz,texelFetch(uAux0,at+ivec2(0,size.y/2),0).xyz,clamp(uDraw[4].y,0.0,1.0));}\n"
+                                             "source=mix(texelFetch(uAux0,at,0).xyz,texelFetch(uAux0,at+ivec2(0,size.y/"
+                                             "2),0).xyz,clamp(uDraw[4].y,0.0,1.0));}\n"
                                              "vec4 local=vec4(source*uDraw[3].w,1.0);\n"
-                                             "vec3 p=vec3(dot(uDraw[0],local),dot(uDraw[1],local),dot(uDraw[2],local));vAtmospherePoint=p;\n"
+                                             "vec3 "
+                                             "p=vec3(dot(uDraw[0],local),dot(uDraw[1],local),dot(uDraw[2],local));"
+                                             "vAtmospherePoint=p;\n"
                                              "float nearZ=uDraw[3].z,farZ=uDraw[4].x;\n"
-                                             "gl_Position=vec4(p.x*uDraw[3].x+p.z*uDraw[12].x,-p.y*uDraw[3].y+p.z*uDraw[12].y,\n"
+                                             "gl_Position=vec4(p.x*uDraw[3].x+p.z*uDraw[12].x,-p.y*uDraw[3].y+p.z*uDraw["
+                                             "12].y,\n"
                                              "p.z*(farZ+nearZ)/(farZ-nearZ)-2.0*farZ*nearZ/(farZ-nearZ),p.z);\n"
+                                             "if(uDraw[26].y>0.5)gl_Position=vec4(p,1.0);\n"
                                              "vec3 color=aColor.rgb/255.0;\n"
-                                             "if(uDraw[12].z!=0.0&&aNormal.w==1.0){ivec2 dims=textureSize(uAux2,0);int id=int(aExtra.w);\n"
-                                             "vec4 baked=texelFetch(uAux2,ivec2(id%dims.x,id/dims.x),0);if(baked.a>0.0)color=baked.rgb;}\n"
+                                             "if(uDraw[12].z!=0.0&&aNormal.w==1.0){ivec2 dims=textureSize(uAux2,0);int "
+                                             "id=int(aExtra.w);\n"
+                                             "vec4 "
+                                             "baked=texelFetch(uAux2,ivec2(id%dims.x,id/"
+                                             "dims.x),0);if(baked.a>0.0)color=baked.rgb;}\n"
                                              "if(uDraw[4].z!=0.0&&aNormal.w!=0.0){\n"
                                              "vec3 n=aNormal.xyz/4096.0;\n"
-                                             "vec3 light=max(vec3(dot(uDraw[5].xyz,n),dot(uDraw[6].xyz,n),dot(uDraw[7].xyz,n)),vec3(0.0));\n"
-                                             "vec3 intensity=uDraw[11].xyz+vec3(dot(uDraw[8].xyz,light),dot(uDraw[9].xyz,light),dot(uDraw[10].xyz,light));\n"
+                                             "vec3 "
+                                             "light=max(vec3(dot(uDraw[5].xyz,n),dot(uDraw[6].xyz,n),dot(uDraw[7].xyz,n)"
+                                             "),vec3(0.0));\n"
+                                             "vec3 "
+                                             "intensity=uDraw[11].xyz+vec3(dot(uDraw[8].xyz,light),dot(uDraw[9].xyz,"
+                                             "light),dot(uDraw[10].xyz,light));\n"
                                              "color=clamp(color*max(intensity,vec3(0.0)),vec3(0.0),vec3(1.0));}\n"
                                              "vColor=vec4(color,aColor.a/255.0);vUV=aUV;vDepth=p.z;vFog=vec2(0.0);\n"
                                              "vTexture=aTexture;vRegion=uvec4(aTexture.w&255u,aTexture.w>>8,aRegion);\n"
-                                             "if((aTexture.z&32u)!=0u){ivec2 dims=textureSize(uAux1,0);int id=int(aTexture.x)*2;\n"
+                                             "if((aTexture.z&32u)!=0u){ivec2 dims=textureSize(uAux1,0);int "
+                                             "id=int(aTexture.x)*2;\n"
                                              "uvec4 binding=texelFetch(uAux1,ivec2(id%dims.x,id/dims.x),0);\n"
                                              "uvec4 extent=texelFetch(uAux1,ivec2((id+1)%dims.x,(id+1)/dims.x),0);\n"
-                                             "vTexture.x=binding.x|aTexture.y;vTexture.y=binding.y;vRegion=uvec4(binding.zw,extent.xy); }\n"
+                                             "vTexture.x=binding.x|aTexture.y;vTexture.y=binding.y;vRegion=uvec4("
+                                             "binding.zw,extent.xy); }\n"
                                              "if(int(aExtra.x)==12){vec3 n=aNormal.xyz/4096.0;\n"
-                                             "vec3 normal=vec3(dot(uDraw[0].xyz,n),dot(uDraw[1].xyz,n),dot(uDraw[2].xyz,n));\n"
+                                             "vec3 "
+                                             "normal=vec3(dot(uDraw[0].xyz,n),dot(uDraw[1].xyz,n),dot(uDraw[2].xyz,n));"
+                                             "\n"
                                              "vec3 reflected=p+2.0*dot(p,normal)*normal;\n"
                                              "vec2 uv=vec2(128.0+hdRatio(reflected.x,reflected.z),\n"
                                              "float(vRegion.y)+max(aExtra.w-hdRatio(reflected.y,reflected.z),0.0));\n"
                                              "vUV=mod(uv,vec2(256.0))-vec2(vRegion.xy);}\n"
                                              "}\n";
 
-static const char hd_model_color_fragment[] = HD_ATMOSPHERE_FRAGMENT "layout(location=1) out vec4 outputMask;void main(){outputMask=vec4(0.0);outColor=vec4(hdAtmosphere(vColor.rgb)*(1.0-uParams[0].z),vColor.a*(1.0-uParams[0].y));}\n";
+static const char hd_model_color_fragment[] = HD_ATMOSPHERE_FRAGMENT "layout(location=1) out vec4 outputMask;void "
+                                                                     "main(){outputMask=vec4(0.0);outColor=vec4(hdAtmosphere(vColor.rgb)*(1.0-"
+                                                                     "uParams[0].z),vColor.a*(1.0-uParams[0].y));}\n";
 
 VID_SHADER *hd_model_color_shader_create(void)
 {
@@ -161,29 +271,58 @@ VID_SHADER *hd_model_color_shader_create(void)
 #define HD_TEXTURE_FRAGMENT \
     HD_ATMOSPHERE_FRAGMENT \
     "layout(location=1) out vec4 outputMask;\n" \
-    "#ifdef HD_GROUND_PASS\nflat in vec3 vGround;flat in vec4 vFarFog;flat in vec3 vFogBase,vFogHorizon;in vec3 vFogDelta;\n#endif\n" \
+    "#ifdef HD_GROUND_PASS\nflat in vec4 vGround;flat in vec4 vFarFog;flat in " \
+    "vec3 vFogBase,vFogHorizon;in vec3 vFogDelta;\n#endif\n" \
     "flat in uvec4 vTexture;flat in uvec4 vRegion;\n" \
+    "#ifdef HD_TERRAIN_MIPS\nuniform highp sampler2DArray uAux5;\n#endif\n" \
     "uint vidPsxWord(ivec2 p){\n" \
     "uvec4 q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));\n" \
     "return q.r|(q.g<<5)|(q.b<<10)|(q.a<<15);}\n" VID_PSX_SAMPLING_GLSL "void main(){outputMask=vec4(0.0);\n" \
-    "#ifdef HD_GROUND_PASS\nfloat n=vGround.x,f=vGround.y;if(vDepth<n||vDepth>f)discard;\n" \
-    "gl_FragDepth=f/(f-n)-f*n/((f-n)*max(vDepth+vGround.z,n));\n" \
-    "if(vFarFog.w>0.0){vec3 base=clamp(vFogBase*vColor.rgb*(255.0/128.0),vec3(0.0),vec3(1.0));\n" \
-    "outColor=vec4(hdAtmosphere(base),vColor.a*(1.0-uParams[0].y));return;}\n#endif\n" \
-    "if((vTexture.z&1u)==0u){outColor=vec4(hdAtmosphere(vColor.rgb)*(1.0-uParams[0].z),vColor.a*(1.0-uParams[0].y));return;}\n" \
+    "#ifdef HD_TERRAIN_MIPS\nvec2 tileSize=vec2(textureSize(uAux5,0).xy);vec2 " \
+    "tileDx=dFdx(vUV)/tileSize,tileDy=dFdy(vUV)/tileSize;\n#endif\n" \
+    "#ifdef HD_GROUND_PASS\nfloat " \
+    "n=vGround.x,f=vGround.y;if(vDepth<n||vDepth>f)discard;\n" \
+    "gl_FragDepth=f/(f-n)-f*n/((f-n)*max(vDepth+vGround.z,n))-vGround.w*(1.0/" \
+    "16777216.0);\n" \
+    "if(vFarFog.w>0.0){vec3 " \
+    "base=clamp(vFogBase*vColor.rgb*(255.0/128.0),vec3(0.0),vec3(1.0));\n" \
+    "outColor=vec4(hdAtmosphere(base),vColor.a*(1.0-uParams[0].y));return;}\n#" \
+    "endif\n" \
+    "if((vTexture.z&1u)==0u){outColor=vec4(hdAtmosphere(vColor.rgb)*(1.0-" \
+    "uParams[0].z),vColor.a*(1.0-uParams[0].y));return;}\n" \
     "uint word;uint repeatAxes=(vTexture.z>>3)&3u;\n" \
-    "vec4 texel;if(uParams[0].w==1.0){word=VID_PSX_DECODE(vTexture.x,vTexture.y,VID_PSX_ADDRESS(ivec2(floor(vUV)),ivec4(vRegion),repeatAxes));\n" \
-    "texel=vec4(vidPsxFilterAdditive(vUV,vTexture.x,vTexture.y,ivec4(vRegion),repeatAxes,uint(uParams[0].x)),1.0);\n" \
-    "if(vidPsxColor(word,uint(uParams[0].x),false).a==0.0&&all(equal(texel.rgb,vec3(0.0))))discard;}\n" \
-    "else texel=vidPsxSample(vUV,vTexture.x,vTexture.y,ivec4(vRegion),repeatAxes,\n" \
+    "vec4 " \
+    "texel;if(uParams[0].w==1.0){word=VID_PSX_DECODE(vTexture.x,vTexture.y,VID_" \
+    "PSX_ADDRESS(ivec2(floor(vUV)),ivec4(vRegion),repeatAxes));\n" \
+    "texel=vec4(vidPsxFilterAdditive(vUV,vTexture.x,vTexture.y,ivec4(vRegion)," \
+    "repeatAxes,uint(uParams[0].x)),1.0);\n" \
+    "if(vidPsxColor(word,uint(uParams[0].x),false).a==0.0&&all(equal(texel.rgb," \
+    "vec3(0.0))))discard;}\n" \
+    "else " \
+    "texel=vidPsxSample(vUV,vTexture.x,vTexture.y,ivec4(vRegion),repeatAxes,\n" \
     "uint(uParams[0].x),(vTexture.z&2u)!=0u,false,word);\n" \
     "if(texel.a==0.0)discard;\n" \
+    "#ifdef HD_TERRAIN_MIPS\nif((vTexture.z&2u)!=0u){vec4 " \
+    "filtered=textureGrad(uAux5,vec3(vUV/" \
+    "tileSize,float(vTexture.w)),tileDx,tileDy);texel.rgb=filtered.a>0.000001?" \
+    "filtered.rgb/filtered.a:vec3(0.0);}\n#endif\n" \
     "outputMask.r=(word&32768u)!=0u?1.0:0.0;\n" \
     "vec3 modulation=(vTexture.z&4u)!=0u?vec3(1.0):vColor.rgb*2.0;\n" \
-    "outColor=vec4(hdAtmosphere(clamp(texel.rgb*modulation,vec3(0.0),vec3(1.0)))*(1.0-uParams[0].z),vColor.a*(1.0-uParams[0].y));}\n"
+    "outColor=vec4(hdAtmosphere(clamp(texel.rgb*modulation,vec3(0.0),vec3(1.0))" \
+    ")*(1.0-uParams[0].z),vColor.a*(1.0-uParams[0].y));}\n"
+
+static const char hd_model_shadow_fragment[] = "flat in uvec4 vTexture;flat in uvec4 vRegion;"
+                                               "uint vidPsxWord(ivec2 p){uvec4 "
+                                               "q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));return "
+                                               "q.r|(q.g<<5)|(q.b<<10)|(q.a<<15);}" VID_PSX_SAMPLING_GLSL "void main(){if((vTexture.z&1u)!=0u){uint "
+                                               "word=VID_PSX_DECODE(vTexture.x,vTexture.y,VID_PSX_ADDRESS(ivec2(floor(vUV)"
+                                               "),ivec4(vRegion),(vTexture.z>>3)&3u));"
+                                               "if(vidPsxColor(word,uint(uParams[0].x),false).a==0.0)discard;}outColor="
+                                               "vec4(0.0);}";
 
 static const char hd_model_texture_fragment[] = HD_TEXTURE_FRAGMENT;
 static const char hd_ground_texture_fragment[] = "#define HD_GROUND_PASS\n" HD_TEXTURE_FRAGMENT;
+static const char hd_terrain_texture_fragment[] = "#define HD_GROUND_PASS\n#define HD_TERRAIN_MIPS\n" HD_TEXTURE_FRAGMENT;
 #undef HD_TEXTURE_FRAGMENT
 
 VID_SHADER *hd_model_texture_shader_create(void)
@@ -556,7 +695,8 @@ HD_MODEL_MESH *hd_model_mesh_create(const MODEL *model, const RESOURCE *resource
         ++mesh->count;
         offset += element->primitive.bytes;
     }
-    /* earlier coincident opaque faces are on top in the original head-linked OT */
+    /* earlier coincident opaque faces are on top in the original head-linked OT
+   */
     for (index = 0; index < mesh->count; ++index)
     {
         HD_MODEL_ELEMENT *element = &mesh->elements[index];
@@ -569,22 +709,27 @@ HD_MODEL_MESH *hd_model_mesh_create(const MODEL *model, const RESOURCE *resource
             const MODEL_SOURCE_PRIM *candidate = other->primitive.source;
             if (other->primitive.format == MODEL_BUILD_FT4_RUN)
                 break;
-            if (other->count != 3 || (candidate->color.code & 2) != 0)
+            if (other->count != 3)
                 continue;
             for (uint32 corner = 0; corner < 3; ++corner)
             {
                 if (source->vertex[0] == candidate->vertex[corner] && source->vertex[1] == candidate->vertex[(corner + 1) % 3] && source->vertex[2] == candidate->vertex[(corner + 2) % 3])
                 {
-                    element->overlay = 1;
+                    if ((candidate->color.code & 2) != 0)
+                    {
+                        element->ordered = 1;
+                        element->overlay = 0;
+                    }
+                    else
+                        element->overlay = 1;
                     break;
                 }
             }
-            if (element->overlay)
-            {
-                ++mesh->overlays;
+            if (element->ordered)
                 break;
-            }
         }
+        mesh->overlays += element->overlay;
+        mesh->ordered += element->ordered;
     }
     if (vertices == 0)
     {
@@ -823,6 +968,8 @@ HD_MODEL_MATERIALS *hd_model_materials_create(const MODEL *model)
 typedef struct HD_MODEL_MATERIAL
 {
     HD_MODEL_PASS pass;
+    VID_TEXTURE *shadow, *visibility;
+    float depth_bias;
     VID_MATERIAL *material;
     struct HD_MODEL_MATERIAL *next;
 } HD_MODEL_MATERIAL;
@@ -832,7 +979,7 @@ typedef struct HD_FLARE_CACHE
     struct HD_FLARE_CACHE *next;
     const void *instance;
     uint32 primitive;
-    VID_SAMPLE *probe[2], *mask[2];
+    uint32 slot[2];
     uint64 frame[2];
     uint16 pages[];
 } HD_FLARE_CACHE;
@@ -949,10 +1096,6 @@ void hd_model_detach(MODEL *model)
         {
             HD_FLARE_CACHE *flare = state->flares;
             state->flares = flare->next;
-            vid_sample_free(flare->probe[0]);
-            vid_sample_free(flare->probe[1]);
-            vid_sample_free(flare->mask[0]);
-            vid_sample_free(flare->mask[1]);
             free(flare);
         }
         vid_tex_free(state->baked_image);
@@ -1311,11 +1454,34 @@ sint32 hd_object_world_matrix(const OBJECT *object, float fraction, MATRIXF *mat
     return 1;
 }
 
+static sint32 hd_camera_pose(const OBJECT *object, float fraction, MATRIXF *pose)
+{
+    if (!hd_object_world_matrix(object, fraction, pose))
+        return 0;
+    if (object->type == &follow_camera_type)
+    {
+        const FOLLOW_CAMERA *camera = (const FOLLOW_CAMERA *)object;
+        MATRIXF target;
+        if (!hd_object_world_matrix(camera->owner, fraction, &target))
+            return 0;
+        float x = target.t[0] - pose->t[0], y = target.t[1] - pose->t[1], z = target.t[2] - pose->t[2];
+        float horizontal = hypotf(x, z);
+        if (horizontal > 0 || y != 0)
+        {
+            VECTORF angles = {-atan2f(y, horizontal) + camera->pitch_offset * (6.28318530718f / 4096), atan2f(x, z), 0};
+            /* derive render angles from the same interpolated target, without fixed
+       * atan/table quantization */
+            RotMatrixYXZf(&angles, pose);
+        }
+    }
+    return 1;
+}
+
 sint32 hd_camera_view_matrix(const OBJECT *object, float fraction, MATRIXF *matrix)
 {
     MATRIXF pose, result = {0};
     VECTORF position, translated;
-    if (!hd_object_world_matrix(object, fraction, &pose))
+    if (!hd_camera_pose(object, fraction, &pose))
     {
         return 0;
     }
@@ -1329,14 +1495,15 @@ sint32 hd_camera_view_matrix(const OBJECT *object, float fraction, MATRIXF *matr
     return 1;
 }
 
-static VID_MATERIAL *hd_model_pass(HD_MODEL_STATE *state, const HD_MODEL_PASS *pass)
+static VID_MATERIAL *hd_model_pass(HD_MODEL_STATE *state, const HD_MODEL_PASS *pass, const HD_MODEL_DRAW *draw)
 {
     HD_MODEL_MATERIAL *entry;
     VID_MATERIAL_DATA *data;
+    VID_TEXTURE *shadow = draw->shadows && hd_shadows.ready ? vid_target_texture(hd_shadows.depth) : NULL;
     for (entry = state->passes; entry != NULL; entry = entry->next)
     {
         const HD_MODEL_PASS *key = &entry->pass;
-        if (key->shader == pass->shader && key->vram == pass->vram && key->blend == pass->blend && key->stp_class == pass->stp_class && key->depth_test == pass->depth_test && key->depth_write == pass->depth_write && key->cull == pass->cull && key->mask == pass->mask && key->surface_write == pass->surface_write && key->opacity == pass->opacity && key->intensity == pass->intensity)
+        if (entry->visibility == draw->flare_visibility && entry->depth_bias == draw->depth_bias && entry->shadow == shadow && key->shader == pass->shader && key->vram == pass->vram && key->blend == pass->blend && key->stp_class == pass->stp_class && key->depth_test == pass->depth_test && key->depth_write == pass->depth_write && key->cull == pass->cull && key->mask == pass->mask && key->surface_write == pass->surface_write && key->opacity == pass->opacity && key->intensity == pass->intensity)
         {
             return entry->material;
         }
@@ -1353,14 +1520,21 @@ static VID_MATERIAL *hd_model_pass(HD_MODEL_STATE *state, const HD_MODEL_PASS *p
         return NULL;
     }
     entry->pass = *pass;
+    entry->shadow = shadow;
+    entry->depth_bias = draw->depth_bias;
+    entry->visibility = draw->flare_visibility;
     data = vid_mat_data(entry->material);
     data->shader = pass->shader;
     data->texture = pass->vram;
     data->aux[0] = state->motion != NULL ? state->motion->image : NULL;
     data->aux[1] = state->materials != NULL ? state->materials->image : NULL;
     data->aux[2] = state->baked_image;
+    data->aux[5] = draw->flare_visibility;
+    data->aux[3] = shadow;
+    data->aux[4] = shadow != NULL ? hd_shadows.records : NULL;
     data->blend = pass->blend;
     data->depth_test = pass->depth_test;
+    data->depth_bias_units = draw->depth_bias;
     data->depth_write = pass->depth_write;
     data->cull = pass->cull;
     data->params[0] = (float)pass->stp_class;
@@ -1379,7 +1553,7 @@ static sint32 hd_model_submit_vertices(MODEL *model, const HD_MODEL_DRAW *draw, 
 {
     HD_MODEL_STATE *state;
     VID_MATERIAL *material;
-    float uniforms[23][4] = {
+    float uniforms[28][4] = {
         {0},
     };
     uint32 row, column;
@@ -1396,7 +1570,7 @@ static sint32 hd_model_submit_vertices(MODEL *model, const HD_MODEL_DRAW *draw, 
         hd_model_motion_upload(state->motion);
     if (state->materials != NULL)
         hd_model_materials_upload(state->materials);
-    material = hd_model_pass(state, pass);
+    material = hd_model_pass(state, pass, draw);
     if (material == NULL)
     {
         return 0;
@@ -1437,7 +1611,10 @@ static sint32 hd_model_submit_vertices(MODEL *model, const HD_MODEL_DRAW *draw, 
     hd_atmosphere_uniforms(uniforms, draw);
     if (draw->flare_mode != 0 || (model->flags & 2) != 0)
         uniforms[20][3] = 0;
-    vid_uniforms(&uniforms[0][0], 23);
+    hd_shadow_uniforms(uniforms, draw);
+    uniforms[27][0] = (float)draw->flare_slot;
+    uniforms[27][1] = (float)draw->flare_ready;
+    vid_uniforms(&uniforms[0][0], 28);
     vid_pass(material);
     return vid_submit(state->mesh->geometry, NULL, first, count);
 }
@@ -1497,9 +1674,17 @@ static sint32 hd_blend_queue(HD_BLEND_QUEUE *queue, MODEL *model, const HD_MODEL
         queue->commands = commands;
         queue->capacity = capacity;
     }
+    uint32 start = 0;
+    for (uint32 corner = 1; corner < corners; ++corner)
+    {
+        if (element->primitive.source->vertex[corner] < element->primitive.source->vertex[start])
+            start = corner;
+    }
+    /* coincident cyclic faces must accumulate identical depths before the
+   * source-order tie break */
     for (uint32 corner = 0; corner < corners; ++corner)
     {
-        uint32 vertex = element->primitive.source->vertex[corner] / 8;
+        uint32 vertex = element->primitive.source->vertex[(start + corner) % corners] / 8;
         const HD_MODEL_MOTION *motion = model->hd->motion;
         const SVECTOR *current = motion != NULL ? motion->samples + (size_t)motion->current * motion->count + vertex : model->vertices + vertex;
         const SVECTOR *previous = motion != NULL ? motion->samples + (size_t)(1 - motion->current) * motion->count + vertex : current;
@@ -1579,12 +1764,12 @@ static sint32 hd_model_render_layer(MODEL *model, const HD_MODEL_DRAW *draw, con
             }
             page = state->materials->samples[slot * 8] | (element->material & 0xC000) >> 9;
         }
-        if (!semi && !overlay)
+        if (!semi && !overlay && !element->ordered)
         {
             while (index + run < first + count)
             {
                 const HD_MODEL_ELEMENT *next = &state->mesh->elements[index + run];
-                if (next->overlay || next->count == 0 || next->primitive.format == MODEL_BUILD_FT4_RUN || next->textured != element->textured || (next->primitive.source->color.code & 2) != 0 || (next->primitive.format == MODEL_BUILD_LINE_F2) != line)
+                if (next->overlay || next->ordered || next->count == 0 || next->primitive.format == MODEL_BUILD_FT4_RUN || next->textured != element->textured || (next->primitive.source->color.code & 2) != 0 || (next->primitive.format == MODEL_BUILD_LINE_F2) != line)
                 {
                     break;
                 }
@@ -1599,9 +1784,16 @@ static sint32 hd_model_render_layer(MODEL *model, const HD_MODEL_DRAW *draw, con
         pass.opacity = pass.intensity = 1;
         pass.mask = render->output_mask ? VID_MASK_WRITE_CLEAR : 0;
         pass.surface_write = render->output_mask ? VID_SURFACE_WITH_COLOR : VID_SURFACE_NONE;
+        if (element->ordered && render->blended != NULL)
+        {
+            if (!hd_blend_queue(render->blended, model, draw, &pass, index, 0))
+                return 0;
+            continue;
+        }
         if (semi && element->textured)
         {
-            /* finish this primitive's opaque texels before its disjoint STP contribution */
+            /* finish this primitive's opaque texels before its disjoint STP
+       * contribution */
             pass.stp_class = 1;
             if (!hd_model_submit(model, draw, &pass, index, run))
             {
@@ -1656,31 +1848,52 @@ static sint32 hd_model_render_layer(MODEL *model, const HD_MODEL_DRAW *draw, con
 
 sint32 hd_model_render(MODEL *model, const HD_MODEL_DRAW *draw, const HD_MODEL_RENDER *render, uint32 first, uint32 count)
 {
-    if (!hd_model_render_layer(model, draw, render, first, count, 0))
+    HD_BLEND_QUEUE local = {0};
+    HD_MODEL_RENDER selected = *render;
+    if (!hd_model_prepare(model))
         return 0;
-    return model->hd->mesh->overlays == 0 || hd_model_render_layer(model, draw, render, first, count, 1);
+    if (selected.blended == NULL && model->hd->mesh->ordered != 0)
+        selected.blended = &local;
+    sint32 valid = hd_model_render_layer(model, draw, &selected, first, count, 0);
+    if (valid && model->hd->mesh->overlays != 0)
+        valid = hd_model_render_layer(model, draw, &selected, first, count, 1);
+    if (valid && selected.blended == &local)
+        valid = hd_blend_draw(&local);
+    free(local.commands);
+    return valid;
 }
 
 static const char hd_ui_vertex_shader[] = "layout(location=0) in vec4 aPos;layout(location=1) in vec2 aUV;\n"
                                           "layout(location=2) in vec4 aColor;layout(location=4) in float aAlpha;\n"
-                                          "layout(location=5) in uvec4 aTexture;layout(location=6) in uvec2 aWindow;\n"
-                                          "uniform vec4 uDraw[3];out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
+                                          "layout(location=5) in uvec4 aTexture;layout(location=6) in uvec2 "
+                                          "aWindow;\n"
+                                          "uniform vec4 uDraw[3];out vec2 vUV;out vec4 vColor;out float vDepth;out "
+                                          "vec2 vFog;\n"
                                           "out vec2 vPoint;flat out uvec4 vTexture;flat out uint vWindow;\n"
-                                          "void main(){vPoint=aPos.xy;vec2 p=(aPos.xy+uDraw[0].xy+vec2(aPos.z*uDraw[2].x,0.0))*uDraw[0].zw;\n"
+                                          "void main(){vPoint=aPos.xy;vec2 "
+                                          "p=(aPos.xy+uDraw[0].xy+vec2(aPos.z*uDraw[2].x,0.0))*uDraw[0].zw;\n"
                                           "gl_Position=vec4(p.x-1.0,1.0-p.y,0.0,1.0);vUV=aUV;\n"
                                           "vColor=vec4(aColor.rgb/255.0,aAlpha);vTexture=aTexture;\n"
                                           "vWindow=aWindow.x|(aWindow.y<<16);vDepth=0.0;vFog=vec2(0.0);}\n";
 
-static const char hd_ui_fragment_shader[] = "uniform vec4 uDraw[3];in vec2 vPoint;flat in uvec4 vTexture;flat in uint vWindow;\n"
-                                            "uint vidPsxWord(ivec2 p){uvec4 q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));\n"
-                                            "return q.r|(q.g<<5)|(q.b<<10)|(q.a<<15);}\n" VID_PSX_SAMPLING_GLSL "void main(){if(any(lessThan(vPoint,uDraw[1].xy))||any(greaterThanEqual(vPoint,uDraw[1].zw)))discard;\n"
+static const char hd_ui_fragment_shader[] = "uniform vec4 uDraw[3];in vec2 vPoint;flat in uvec4 vTexture;flat in uint "
+                                            "vWindow;\n"
+                                            "uint vidPsxWord(ivec2 p){uvec4 "
+                                            "q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));\n"
+                                            "return q.r|(q.g<<5)|(q.b<<10)|(q.a<<15);}\n" VID_PSX_SAMPLING_GLSL "void "
+                                            "main(){if(any(lessThan(vPoint,uDraw[1].xy))||any(greaterThanEqual(vPoint,"
+                                            "uDraw[1].zw)))discard;\n"
                                             "vec3 color=vColor.rgb;if((vTexture.z&1u)!=0u){\n"
                                             "uvec2 mask=(uvec2(vWindow,vWindow>>5)&31u)<<3;\n"
                                             "uvec2 off=(uvec2(vWindow>>10,vWindow>>15)&31u)<<3;\n"
                                             "uvec2 pixel=(uvec2(ivec2(floor(vUV)))&~mask)|(off&mask);\n"
-                                            "vec4 texel=vidPsxColor(vidPsxDecode(vTexture.x,vTexture.y,ivec2(pixel)),uint(uParams[0].x),false);\n"
-                                            "if(texel.a==0.0)discard;color=texel.rgb*((vTexture.z&4u)!=0u?vec3(1.0):vColor.rgb*2.0);}\n"
-                                            "outColor=vec4(clamp(color,vec3(0.0),vec3(1.0))*(1.0-uParams[0].z),vColor.a*(1.0-uParams[0].y));}\n";
+                                            "vec4 "
+                                            "texel=vidPsxColor(vidPsxDecode(vTexture.x,vTexture.y,ivec2(pixel)),uint("
+                                            "uParams[0].x),false);\n"
+                                            "if(texel.a==0.0)discard;color=texel.rgb*((vTexture.z&4u)!=0u?vec3(1.0):"
+                                            "vColor.rgb*2.0);}\n"
+                                            "outColor=vec4(clamp(color,vec3(0.0),vec3(1.0))*(1.0-uParams[0].z),vColor."
+                                            "a*(1.0-uParams[0].y));}\n";
 
 struct HD_BITMAP
 {
@@ -1741,9 +1954,12 @@ static sint32 hd_bitmap_output(void *context, const PSX_RECT *rect, const void *
 }
 
 static const char hd_bitmap_vertex_shader[] = "layout(location=0) in vec4 aPos;layout(location=1) in vec2 aUV;"
-                                        "uniform vec4 uDraw[2];out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;"
-                                        "void main(){vec2 p=(uDraw[0].xy+aPos.xy*uDraw[0].zw+uDraw[1].xy)*uDraw[1].zw;"
-                                        "gl_Position=vec4(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0);vUV=aUV;vColor=vec4(1.0);vDepth=0.0;vFog=vec2(0.0);}";
+                                              "uniform vec4 uDraw[2];out vec2 vUV;out vec4 vColor;out float vDepth;out "
+                                              "vec2 vFog;"
+                                              "void main(){vec2 "
+                                              "p=(uDraw[0].xy+aPos.xy*uDraw[0].zw+uDraw[1].xy)*uDraw[1].zw;"
+                                              "gl_Position=vec4(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0);vUV=aUV;vColor=vec4(1.0)"
+                                              ";vDepth=0.0;vFog=vec2(0.0);}";
 
 static HD_BITMAP *hd_bitmap_create(uint32 width, uint32 height)
 {
@@ -2094,34 +2310,58 @@ enum
 };
 
 static const char hd_terrain_vertex_shader[] = "layout(location=0) in vec4 aPos;layout(location=4) in vec4 aExtra;\n"
-                                               "uniform highp usampler2D uAux0;uniform highp usampler2D uAux1;uniform highp usampler2D uAux2;\n"
-                                               "uniform vec4 uDraw[23];out vec3 vAtmospherePoint;flat out vec3 vGround;flat out vec4 vFarFog;flat out vec3 vFogBase,vFogHorizon;out vec3 vFogDelta;out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
+                                               "uniform highp usampler2D uAux0;uniform highp usampler2D uAux1;uniform "
+                                               "highp usampler2D uAux2;\n"
+                                               "uniform vec4 uDraw[28];out vec3 vAtmospherePoint;flat out vec4 "
+                                               "vGround;flat out vec4 vFarFog;flat out vec3 vFogBase,vFogHorizon;out vec3 "
+                                               "vFogDelta;out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
                                                "flat out uvec4 vTexture;flat out uvec4 vRegion;\n"
-                                               "uvec4 hdField(ivec2 p){int key=int(((uint(p.x)>>6)<<7)+((uint(p.y)>>6)<<2))/4+32;\n"
-                                               "if(key<0||key>=1088)return uvec4(0u);uvec4 bank=texelFetch(uAux2,ivec2(key%32,key/32),0);\n"
-                                               "if(bank.w==0u)return uvec4(0u);int id=int(bank.x)*4096+(p.x&63)*64+(p.y&63);\n"
+                                               "uvec4 hdField(ivec2 p){int "
+                                               "key=int(((uint(p.x)>>6)<<7)+((uint(p.y)>>6)<<2))/4+32;\n"
+                                               "if(key<0||key>=1088)return uvec4(0u);uvec4 "
+                                               "bank=texelFetch(uAux2,ivec2(key%32,key/32),0);\n"
+                                               "if(bank.w==0u)return uvec4(0u);int "
+                                               "id=int(bank.x)*4096+(p.x&63)*64+(p.y&63);\n"
                                                "return texelFetch(uAux0,ivec2(id%512,id/512),0);}\n"
-                                               "uvec4 hdSurface(int material,int corner){int id=material*5+corner;return texelFetch(uAux1,ivec2(id%16,id/16),0);}\n"
-                                               "vec3 hdPoint(ivec2 cell,int corner,out float shade){ivec2 p=cell+ivec2(corner&1,corner>>1);uvec4 f=hdField(p);\n"
+                                               "uvec4 hdSurface(int material,int corner){int id=material*5+corner;return "
+                                               "texelFetch(uAux1,ivec2(id%16,id/16),0);}\n"
+                                               "vec3 hdPoint(ivec2 cell,int corner,out float shade){ivec2 "
+                                               "p=cell+ivec2(corner&1,corner>>1);uvec4 f=hdField(p);\n"
                                                "float h=mix(float(f.x&2047u),float(f.y&2047u),uDraw[4].z);\n"
                                                "shade=mix(float(f.x>>11),float(f.y>>11),uDraw[4].z)/32.0;\n"
                                                "return vec3(float(p.x)*65536.0,h*2048.0,float(p.y)*65536.0);}\n"
-                                               "vec3 hdView(vec3 p){vec4 v=vec4(p,1.0);return vec3(dot(uDraw[0],v),dot(uDraw[1],v),dot(uDraw[2],v));}\n"
-                                               "void main(){vAtmospherePoint=vec3(0.0);vFogDelta=vec3(0.0);vFarFog=vec4(uDraw[10].xyz,0.0);vFogBase=uDraw[11].xyz;vFogHorizon=uDraw[12].xyz;vGround=vec3(uDraw[3].zw,uDraw[6].z);vUV=vec2(0.0);vColor=vec4(0.0);vDepth=0.0;vFog=vec2(0.0);vTexture=uvec4(0u);vRegion=uvec4(0u,0u,1u,1u);\n"
-                                               "ivec2 cell=ivec2(uDraw[4].xy)+ivec2(aPos.x,aPos.z);uvec4 f=hdField(cell);int material=int(f.z);\n"
+                                               "vec3 hdView(vec3 p){vec4 v=vec4(p,1.0);return "
+                                               "vec3(dot(uDraw[0],v),dot(uDraw[1],v),dot(uDraw[2],v));}\n"
+                                               "void "
+                                               "main(){vAtmospherePoint=vec3(0.0);vFogDelta=vec3(0.0);vFarFog=vec4(uDraw["
+                                               "10].xyz,0.0);vFogBase=uDraw[11].xyz;vFogHorizon=uDraw[12].xyz;vGround="
+                                               "vec4(uDraw[3].zw,uDraw[6].z,0.0);vUV=vec2(0.0);vColor=vec4(0.0);vDepth=0."
+                                               "0;vFog=vec2(0.0);vTexture=uvec4(0u);vRegion=uvec4(0u,0u,1u,1u);\n"
+                                               "ivec2 cell=ivec2(uDraw[4].xy)+ivec2(aPos.x,aPos.z);uvec4 "
+                                               "f=hdField(cell);int material=int(f.z);\n"
                                                "vFarFog.w=hdSurface(material,0).z==0u?1.0:0.0;\n"
-                                               "uvec4 info=hdSurface(material,0);if(f.w==0u||(info.z==0u&&vFarFog.w==0.0)||hdField(cell+ivec2(1,0)).w==0u||\n"
-                                               "hdField(cell+ivec2(0,1)).w==0u||hdField(cell+ivec2(1,1)).w==0u){gl_Position=vec4(0.0,0.0,-2.0,1.0);return;}\n"
+                                               "uvec4 "
+                                               "info=hdSurface(material,0);if(f.w==0u||(info.z==0u&&vFarFog.w==0.0)||"
+                                               "hdField(cell+ivec2(1,0)).w==0u||\n"
+                                               "hdField(cell+ivec2(0,1)).w==0u||hdField(cell+ivec2(1,1)).w==0u){gl_"
+                                               "Position=vec4(0.0,0.0,-2.0,1.0);return;}\n"
                                                "int order0[6]=int[6](0,1,2,1,3,2);int order1[6]=int[6](1,3,0,3,2,0);\n"
-                                               "int ordinal=int(aExtra.x);bool alternate=(info.w&1u)!=0u;int corner=alternate?order1[ordinal]:order0[ordinal];\n"
+                                               "int ordinal=int(aExtra.x);bool alternate=(info.w&1u)!=0u;int "
+                                               "corner=alternate?order1[ordinal]:order0[ordinal];\n"
                                                "int pageCorner=ordinal<3?(alternate?3:1):(alternate?0:2);\n"
-                                               "float shade;vec3 world=hdPoint(cell,corner,shade);vec3 p=hdView(world);vAtmospherePoint=p;\n"
+                                               "float shade;vec3 world=hdPoint(cell,corner,shade);vec3 "
+                                               "p=hdView(world);vAtmospherePoint=p;\n"
                                                "float nearZ=uDraw[3].z,farZ=uDraw[3].w;\n"
-                                               "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z*(farZ+nearZ)/(farZ-nearZ)-2.0*farZ*nearZ/(farZ-nearZ),p.z);\n"
-                                               "vec3 intensity=uDraw[5].xyz+shade*uDraw[7].xyz;vColor=vec4(clamp(intensity*(128.0/255.0),vec3(0.0),vec3(1.0)),1.0);\n"
+                                               "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z*(farZ+nearZ)/"
+                                               "(farZ-nearZ)-2.0*farZ*nearZ/(farZ-nearZ),p.z);\n"
+                                               "vec3 "
+                                               "intensity=uDraw[5].xyz+shade*uDraw[7].xyz;vColor=vec4(clamp(intensity*("
+                                               "128.0/255.0),vec3(0.0),vec3(1.0)),1.0);\n"
                                                "uint palette=uint(uDraw[4].w);uvec4 region=hdSurface(material,4);\n"
-                                               "vUV=vec2(hdSurface(material,corner).xy)+vec2(0.5)-vec2(region.xy);vRegion=region;\n"
-                                               "vTexture=uvec4(hdSurface(material,pageCorner).z,palette,1u|((info.w&2u)!=0u?2u:0u),0u);vDepth=p.z;}\n";
+                                               "vUV=vec2(hdSurface(material,corner).xy)+vec2(0.5)-vec2(region.xy);vRegion="
+                                               "region;\n"
+                                               "vTexture=uvec4(hdSurface(material,pageCorner).z,palette,1u|((info.w&2u)!="
+                                               "0u?2u:0u),uint(material));vDepth=p.z;}\n";
 
 typedef struct HD_TERRAIN_BANK
 {
@@ -2140,7 +2380,13 @@ typedef struct HD_TERRAIN
     uint32 tile_size, mask_active;
     VEC3F ambient, light, fog, horizon;
     uint16 clut;
-    VID_TEXTURE *field, *surface, *map, *vram;
+    VID_TEXTURE *field, *surface, *map, *vram, *shadow;
+    VID_TEXTURE *tiles;
+    uint16 *tile_words;
+    TERRAIN_SURFACE tile_sources[256];
+    uint32 tile_width, tile_version;
+    uint16 tile_clut;
+    sint32 tiles_valid;
     VID_GEOMETRY *geometry;
     VID_SHADER *shader;
     VID_MATERIAL *materials[HD_GROUND_PASSES];
@@ -2159,8 +2405,100 @@ static void hd_terrain_free(HD_TERRAIN *state)
         vid_tex_free(state->field);
         vid_tex_free(state->surface);
         vid_tex_free(state->map);
+        vid_tex_free(state->tiles);
+        free(state->tile_words);
         free(state);
     }
+}
+
+static uint16 hd_terrain_word(uint32 page, uint32 clut, uint32 u, uint32 v)
+{
+    uint32 depth = page >> 7 & 3;
+    uint32 x = (page & 15) * 64, y = ((page >> 4 & 1) * 256 + v) & 511;
+    if (depth == 2)
+        return VRAM[y * GPU_VRAM_WIDTH + ((x + u) & 1023)];
+    uint32 bits = depth == 0 ? 4 : 8;
+    uint32 word = VRAM[y * GPU_VRAM_WIDTH + ((x + (u >> (depth == 0 ? 2 : 1))) & 1023)];
+    uint32 index = word >> ((u & (depth == 0 ? 3 : 1)) * bits) & ((1u << bits) - 1);
+    return VRAM[(clut >> 6 & 511) * GPU_VRAM_WIDTH + (((clut & 63) * 16 + index) & 1023)];
+}
+
+static sint32 hd_terrain_mips(HD_TERRAIN *state)
+{
+    uint32 version = gpu_vram_version(), width = state->tile_size != 0 ? state->tile_size : 1;
+    if (state->tiles_valid && state->tile_width == width && state->tile_version == version && state->tile_clut == state->clut && memcmp(state->tile_sources, state->surfaces, sizeof(state->surfaces)) == 0)
+        return 1;
+    if (width > 256)
+        return 0;
+    if (state->tiles == NULL || state->tile_width != width)
+    {
+        VID_TEXTURE *tiles = vid_tex_create_array(width, width, 256);
+        uint16 *words = calloc((size_t)width * width * 256, sizeof(*words));
+        if (tiles == NULL || words == NULL)
+        {
+            vid_tex_free(tiles);
+            free(words);
+            return 0;
+        }
+        /* material references must follow the resized array owner */
+        for (uint32 pass = 0; pass < HD_GROUND_PASSES; ++pass)
+        {
+            vid_mat_free(state->materials[pass]);
+            state->materials[pass] = NULL;
+        }
+        vid_tex_free(state->tiles);
+        free(state->tile_words);
+        state->tiles = tiles;
+        state->tile_words = words;
+        state->tile_width = width;
+        state->tiles_valid = 0;
+    }
+    uint8 *pixels = vid_tex_data(state->tiles);
+    if (pixels == NULL)
+        return 0;
+    sint32 changed = !state->tiles_valid;
+    for (uint32 layer = 0; layer < 256; ++layer)
+    {
+        const TERRAIN_SURFACE *surface = &state->surfaces[layer];
+        uint32 min_u = 255, min_v = 255, max_u = 0, max_v = 0;
+        for (uint32 corner = 0; corner < 4; ++corner)
+        {
+            uint32 u = surface->corner[corner].uv.u, v = surface->corner[corner].uv.v;
+            if (u < min_u)
+                min_u = u;
+            if (v < min_v)
+                min_v = v;
+            if (u > max_u)
+                max_u = u;
+            if (v > max_v)
+                max_v = v;
+        }
+        for (uint32 y = 0; y < width; ++y)
+        {
+            for (uint32 x = 0; x < width; ++x)
+            {
+                uint32 u = min_u + (x < max_u - min_u + 1 ? x : max_u - min_u);
+                uint32 v = min_v + (y < max_v - min_v + 1 ? y : max_v - min_v);
+                uint16 word = surface->corner[0].page != 0 ? hd_terrain_word(surface->corner[0].page, state->clut, u, v) : 0;
+                uint32 index = (layer * width + y) * width + x;
+                if (state->tiles_valid && state->tile_words[index] == word)
+                    continue;
+                state->tile_words[index] = word;
+                pixels[index * 4] = (uint8)((word & 31) << 3 | (word & 31) >> 2);
+                pixels[index * 4 + 1] = (uint8)((word >> 5 & 31) << 3 | (word >> 5 & 31) >> 2);
+                pixels[index * 4 + 2] = (uint8)((word >> 10 & 31) << 3 | (word >> 10 & 31) >> 2);
+                pixels[index * 4 + 3] = word != 0 ? 255 : 0;
+                changed = 1;
+            }
+        }
+    }
+    if (changed)
+        vid_tex_commit(state->tiles);
+    memcpy(state->tile_sources, state->surfaces, sizeof(state->surfaces));
+    state->tile_version = version;
+    state->tile_clut = state->clut;
+    state->tiles_valid = 1;
+    return 1;
 }
 
 static sint32 hd_terrain_capture(HD_TERRAIN *state, sint32 reset)
@@ -2187,7 +2525,8 @@ static sint32 hd_terrain_capture(HD_TERRAIN *state, sint32 reset)
             }
             continue;
         }
-        /* observe every existing height writer without adding gameplay invalidation hooks */
+        /* observe every existing height writer without adding gameplay invalidation
+     * hooks */
         if (!reset && bank->valid && memcmp(bank->current, input->height_light, sizeof(bank->current)) == 0 && memcmp(bank->material, input->material, sizeof(bank->material)) == 0 && memcmp(bank->previous, bank->current, sizeof(bank->current)) == 0)
         {
             continue;
@@ -2343,24 +2682,53 @@ typedef struct HD_VIEW_BOUNDS
     float min_x, max_x, min_z, max_z;
 } HD_VIEW_BOUNDS;
 
+static float hd_camera_radius_scale(const MATRIXF *camera)
+{
+    float bound = 0;
+    for (uint32 column = 0; column < 3; ++column)
+    {
+        float sum = 0;
+        for (uint32 other = 0; other < 3; ++other)
+        {
+            float product = 0;
+            for (uint32 row = 0; row < 3; ++row)
+            {
+                product += camera->m[row][column] * camera->m[row][other];
+            }
+            sum += fabsf(product);
+        }
+        bound = fmaxf(bound, sum);
+    }
+    /* the Gram matrix row norm bounds the largest squared stretch */
+    return sqrtf(bound);
+}
+
 static HD_VIEW_BOUNDS hd_view_bounds(const MATRIXF *camera, const HD_MODEL_DRAW *draw)
 {
     HD_VIEW_BOUNDS bounds = {FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX};
     XASSERT(draw->focal_x > 0 && draw->focal_y > 0 && draw->near_z > 0 && draw->far_z > draw->near_z);
+    /* fixed-point camera bases retain scale and shear, so transpose is not an
+   * inverse */
+    double a = camera->m[0][0], b = camera->m[0][1], c = camera->m[0][2];
+    double d = camera->m[1][0], e = camera->m[1][1], f = camera->m[1][2];
+    double g = camera->m[2][0], h = camera->m[2][1], i = camera->m[2][2];
+    double determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    XASSERT(isfinite(determinant) && fabs(determinant) >= 0.000001);
     for (uint32 corner = 0; corner < 8; ++corner)
     {
-        float z = (corner & 4) != 0 ? draw->far_z : draw->near_z;
-        float x = ((corner & 1) != 0 ? z : -z) / draw->focal_x - camera->t[0];
-        float y = ((corner & 2) != 0 ? z : -z) / draw->focal_y - camera->t[1];
+        double z = (corner & 4) != 0 ? draw->far_z : draw->near_z;
+        double x = ((corner & 1) != 0 ? z : -z) / draw->focal_x - camera->t[0];
+        double y = ((corner & 2) != 0 ? z : -z) / draw->focal_y - camera->t[1];
         z -= camera->t[2];
-        float world_x = camera->m[0][0] * x + camera->m[1][0] * y + camera->m[2][0] * z;
-        float world_z = camera->m[0][2] * x + camera->m[1][2] * y + camera->m[2][2] * z;
+        float world_x = (float)(((e * i - f * h) * x + (c * h - b * i) * y + (b * f - c * e) * z) / determinant);
+        float world_z = (float)(((d * h - e * g) * x + (b * g - a * h) * y + (a * e - b * d) * z) / determinant);
         bounds.min_x = fminf(bounds.min_x, world_x);
         bounds.max_x = fmaxf(bounds.max_x, world_x);
         bounds.min_z = fminf(bounds.min_z, world_z);
         bounds.max_z = fmaxf(bounds.max_z, world_z);
     }
-    /* conservative padding protects chunk boundaries from float dot-product rounding */
+    /* conservative padding protects chunk boundaries from float dot-product
+   * rounding */
     bounds.min_x -= 65536;
     bounds.min_z -= 65536;
     bounds.max_x += 65536;
@@ -2371,21 +2739,25 @@ static HD_VIEW_BOUNDS hd_view_bounds(const MATRIXF *camera, const HD_MODEL_DRAW 
 static sint32 hd_terrain_draw(HD_TERRAIN *state, VID_TEXTURE *vram, const MATRIXF *camera, const HD_MODEL_DRAW *draw, uint32 pass, const HD_VIEW_BOUNDS *view)
 {
     HD_VIEW_BOUNDS visible = view != NULL ? *view : hd_view_bounds(camera, draw);
+    float clip_scale = hd_camera_radius_scale(camera);
     sint32 x, z;
     sint32 minimum_x = (sint32)floorf(visible.min_x / (16 * 65536.0f));
     sint32 maximum_x = (sint32)floorf(visible.max_x / (16 * 65536.0f));
     sint32 minimum_z = (sint32)floorf(visible.min_z / (16 * 65536.0f));
     sint32 maximum_z = (sint32)floorf(visible.max_z / (16 * 65536.0f));
-    float uniforms[23][4] = {
+    float uniforms[27][4] = {
         {0},
     };
     uint32 row, column;
+    if (!hd_terrain_mips(state))
+        return 0;
     VID_MATERIAL **material = &state->materials[pass];
     uint32 masked = vid_mask_available() != 0;
-    if (state->vram != vram || state->mask_active != masked || *material == NULL)
+    VID_TEXTURE *shadow = draw->shadows && hd_shadows.ready ? vid_target_texture(hd_shadows.depth) : NULL;
+    if (state->vram != vram || state->mask_active != masked || state->shadow != shadow || *material == NULL)
     {
         VID_MATERIAL_DATA *data;
-        if (state->vram != vram || state->mask_active != masked)
+        if (state->vram != vram || state->mask_active != masked || state->shadow != shadow)
         {
             for (row = 0; row < HD_GROUND_PASSES; ++row)
             {
@@ -2398,12 +2770,17 @@ static sint32 hd_terrain_draw(HD_TERRAIN *state, VID_TEXTURE *vram, const MATRIX
             return 0;
         state->vram = vram;
         state->mask_active = masked;
+        state->shadow = shadow;
         data = vid_mat_data(*material);
         data->shader = state->shader;
         data->texture = vram;
         data->aux[0] = state->field;
         data->aux[1] = state->surface;
         data->aux[2] = state->map;
+        data->aux[5] = state->tiles;
+        data->aux_filter[5] = VID_FILTER_ANISOTROPIC;
+        data->aux[3] = shadow;
+        data->aux[4] = shadow != NULL ? hd_shadows.records : NULL;
         data->depth_test = data->depth_write = 1;
         data->cull = 2;
         data->mask = masked && pass != HD_GROUND_DEPTH ? VID_MASK_WRITE_CLEAR : 0;
@@ -2468,12 +2845,14 @@ static sint32 hd_terrain_draw(HD_TERRAIN *state, VID_TEXTURE *vram, const MATRIX
             center = (VECTORF){(x * 16 + 8) * 65536.0f, (low + high) * 1024.0f, (z * 16 + 8) * 65536.0f};
             RotTransf(camera, &center, &transformed);
             bound = sqrtf(2 * (8 * 65536.0f) * (8 * 65536.0f) + ((high - low) * 1024.0f) * ((high - low) * 1024.0f));
+            bound *= clip_scale;
             if (transformed.vz + bound < draw->near_z || transformed.vz - bound > draw->far_z || fabsf(transformed.vx) * draw->focal_x - transformed.vz > bound * sqrtf(1 + draw->focal_x * draw->focal_x) || fabsf(transformed.vy) * draw->focal_y - transformed.vz > bound * sqrtf(1 + draw->focal_y * draw->focal_y))
                 continue;
             uniforms[4][0] = (float)(x * 16);
             uniforms[4][1] = (float)(z * 16);
             hd_atmosphere_uniforms(uniforms, draw);
-            vid_uniforms(&uniforms[0][0], 23);
+            hd_shadow_uniforms(uniforms, draw);
+            vid_uniforms(&uniforms[0][0], 27);
             if (!vid_submit(state->geometry, NULL, 0, 16 * 16 * 6))
                 return 0;
         }
@@ -2483,20 +2862,33 @@ static sint32 hd_terrain_draw(HD_TERRAIN *state, VID_TEXTURE *vram, const MATRIX
 
 /* road rows: camera3, projection, phase and source palette cue */
 static const char hd_road_vertex_shader[] = "layout(location=1) in vec2 aUV;layout(location=4) in vec4 aExtra;\n"
-                                            "layout(location=5) in uvec4 aTexture;layout(location=6) in uvec2 aRegion;\n"
-                                            "uniform sampler2D uAux0;uniform vec4 uDraw[23];out vec3 vAtmospherePoint;\n"
-                                            "flat out vec3 vGround;flat out vec4 vFarFog;flat out vec3 vFogBase,vFogHorizon;out vec3 vFogDelta;\n"
+                                            "layout(location=5) in uvec4 aTexture;layout(location=6) in uvec2 "
+                                            "aRegion;\n"
+                                            "uniform sampler2D uAux0;uniform vec4 uDraw[28];out vec3 "
+                                            "vAtmospherePoint;\n"
+                                            "flat out vec4 vGround;flat out vec4 vFarFog;flat out vec3 "
+                                            "vFogBase,vFogHorizon;out vec3 vFogDelta;\n"
                                             "out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
                                             "flat out uvec4 vTexture;flat out uvec4 vRegion;\n"
-                                            "vec4 hdSample(float id){ivec2 size=textureSize(uAux0,0);ivec2 p=ivec2(int(id)%size.x,int(id)/size.x);\n"
-                                            "return mix(texelFetch(uAux0,p,0),texelFetch(uAux0,p+ivec2(0,size.y/2),0),clamp(uDraw[4].x,0.0,1.0));}\n"
-                                            "void main(){vAtmospherePoint=vec3(0.0);vFogDelta=vec3(0.0);vFarFog=vec4(0.0);vFogBase=vFogHorizon=vec3(0.0);vGround=vec3(uDraw[3].zw,uDraw[5].x);vec4 source=vec4(hdSample(aExtra.z).xyz,1.0);\n"
-                                            "vec3 p=vec3(dot(uDraw[0],source),dot(uDraw[1],source),dot(uDraw[2],source));vAtmospherePoint=p;\n"
+                                            "vec4 hdSample(float id){ivec2 size=textureSize(uAux0,0);ivec2 "
+                                            "p=ivec2(int(id)%size.x,int(id)/size.x);\n"
+                                            "return "
+                                            "mix(texelFetch(uAux0,p,0),texelFetch(uAux0,p+ivec2(0,size.y/"
+                                            "2),0),clamp(uDraw[4].x,0.0,1.0));}\n"
+                                            "void "
+                                            "main(){vAtmospherePoint=vec3(0.0);vFogDelta=vec3(0.0);vFarFog=vec4(0.0);"
+                                            "vFogBase=vFogHorizon=vec3(0.0);vGround=vec4(uDraw[3].zw,uDraw[5].x,uDraw["
+                                            "5].y);vec4 source=vec4(hdSample(aExtra.z).xyz,1.0);\n"
+                                            "vec3 "
+                                            "p=vec3(dot(uDraw[0],source),dot(uDraw[1],source),dot(uDraw[2],source));"
+                                            "vAtmospherePoint=p;\n"
                                             "float nearZ=uDraw[3].z,farZ=uDraw[3].w;\n"
-                                            "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z*(farZ+nearZ)/(farZ-nearZ)-2.0*farZ*nearZ/(farZ-nearZ),p.z);\n"
+                                            "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z*(farZ+nearZ)/"
+                                            "(farZ-nearZ)-2.0*farZ*nearZ/(farZ-nearZ),p.z);\n"
                                             "vTexture=aTexture;\n"
                                             "vRegion=uvec4(aTexture.w&255u,aTexture.w>>8,aRegion);vUV=aUV*0.5;\n"
-                                            "vColor=vec4(vec3(hdSample(aExtra.w).w/255.0),1.0);vDepth=p.z;vFog=vec2(0.0);}\n";
+                                            "vColor=vec4(vec3(hdSample(aExtra.w).w/"
+                                            "255.0),1.0);vDepth=p.z;vFog=vec2(0.0);}\n";
 
 typedef struct HD_ROAD_PART
 {
@@ -2523,7 +2915,7 @@ typedef struct HD_ROADS
     uint32 part_count, sample_count, vertex_count, width, rows, mask_active;
     uint32 *selection;
     VID_GEOMETRY *geometry;
-    VID_TEXTURE *motion, *vram;
+    VID_TEXTURE *motion, *vram, *shadow;
     VID_SHADER *shader;
     VID_MATERIAL *materials[HD_GROUND_PASSES][5][3];
     HD_ROAD_VIEW view[2];
@@ -2690,14 +3082,16 @@ static sint32 hd_sphere_visible(const VECTORF *point, float radius, const HD_MOD
 static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *camera, const HD_MODEL_DRAW *draw, uint32 view_index, uint32 pass)
 {
     HD_ROAD_VIEW *view = &state->view[view_index];
+    float clip_scale = hd_camera_radius_scale(camera);
     uint32 part, count = 0, row, column, index;
     uint32 masked = vid_mask_available() != 0;
-    float uniforms[23][4] = {
+    VID_TEXTURE *shadow = draw->shadows && hd_shadows.ready ? vid_target_texture(hd_shadows.depth) : NULL;
+    float uniforms[27][4] = {
         {0},
     };
     if (state->vertex_count == 0)
         return 1;
-    if (state->vram != vram || state->mask_active != masked)
+    if (state->vram != vram || state->mask_active != masked || state->shadow != shadow)
     {
         uint32 layer;
         for (layer = 0; layer < HD_GROUND_PASSES; ++layer)
@@ -2713,6 +3107,7 @@ static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *c
         }
         state->vram = vram;
         state->mask_active = masked;
+        state->shadow = shadow;
     }
     if (pass != HD_GROUND_DEPTH)
     {
@@ -2723,7 +3118,7 @@ static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *c
             VECTORF center = {(range->low.x + range->high.x) * 0.5f, (range->low.y + range->high.y) * 0.5f, (range->low.z + range->high.z) * 0.5f}, transformed;
             float radius = sqrtf((range->high.x - center.vx) * (range->high.x - center.vx) + (range->high.y - center.vy) * (range->high.y - center.vy) + (range->high.z - center.vz) * (range->high.z - center.vz));
             RotTransf(camera, &center, &transformed);
-            if (!hd_sphere_visible(&transformed, radius, draw))
+            if (!hd_sphere_visible(&transformed, radius * clip_scale, draw))
                 continue;
             center = (VECTORF){(float)range->source->pos.x, (float)range->source->pos.y, (float)range->source->pos.z};
             RotTransf(camera, &center, &transformed);
@@ -2764,8 +3159,10 @@ static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *c
     uniforms[3][3] = draw->far_z;
     uniforms[4][0] = draw->fraction;
     uniforms[5][0] = pass == HD_GROUND_ORDERED ? 16 * 8 * 256 : 0;
+    uniforms[5][1] = 8;
     hd_atmosphere_uniforms(uniforms, draw);
-    vid_uniforms(&uniforms[0][0], 23);
+    hd_shadow_uniforms(uniforms, draw);
+    vid_uniforms(&uniforms[0][0], 27);
     for (index = 0; index < view->run_count; ++index)
     {
         const HD_ROAD_RUN *run = &view->runs[index];
@@ -2782,6 +3179,8 @@ static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *c
             data->shader = state->shader;
             data->texture = vram;
             data->aux[0] = state->motion;
+            data->aux[3] = shadow;
+            data->aux[4] = shadow != NULL ? hd_shadows.records : NULL;
             data->depth_test = 1;
             data->depth_write = run->mode == 0;
             data->cull = 2;
@@ -2808,7 +3207,8 @@ static sint32 hd_roads_draw(HD_ROADS *state, VID_TEXTURE *vram, const MATRIXF *c
 
 static sint32 hd_ground_draw(HD_TERRAIN *terrain, HD_ROADS *roads, VID_TEXTURE *vram, const MATRIXF *camera, const HD_MODEL_DRAW *draw, uint32 view, const HD_VIEW_BOUNDS *bounds)
 {
-    /* compose ground priorities, then restore physical occlusion for scene objects */
+    /* compose ground priorities, then restore physical occlusion for scene
+   * objects */
     return hd_terrain_draw(terrain, vram, camera, draw, HD_GROUND_ORDERED, bounds) && hd_roads_draw(roads, vram, camera, draw, view, HD_GROUND_ORDERED) && vid_clear_depth() && hd_terrain_draw(terrain, vram, camera, draw, HD_GROUND_DEPTH, bounds) && hd_roads_draw(roads, vram, camera, draw, view, HD_GROUND_DEPTH);
 }
 
@@ -2985,7 +3385,7 @@ static sint32 hd_cables_sync(HD_CABLES **owner, sint32 reset)
 
 static sint32 hd_cables_draw(HD_CABLES *state, VID_SHADER *shader, const MATRIXF *camera, const HD_MODEL_DRAW *draw)
 {
-    float uniforms[23][4] = {
+    float uniforms[27][4] = {
         {0},
     };
     uint32 row, column;
@@ -3031,7 +3431,8 @@ static sint32 hd_cables_draw(HD_CABLES *state, VID_SHADER *shader, const MATRIXF
     uniforms[6][3] = draw->viewport_height;
     uniforms[10][3] = 32768;
     hd_atmosphere_uniforms(uniforms, draw);
-    vid_uniforms(&uniforms[0][0], 23);
+    hd_shadow_uniforms(uniforms, draw);
+    vid_uniforms(&uniforms[0][0], 27);
     vid_pass(state->material);
     return vid_submit(state->geometry, NULL, 0, state->vertices);
 }
@@ -3092,7 +3493,8 @@ sint32 hd_game_finish_og(const PSX_RECT *source)
     gpu_export_raster(&saved);
     if (MoveImage(&world, hd_og.display.x, hd_og.display.y) != 0)
         return 0;
-    /* the split loop already draws its second UI chain onto the completed world */
+    /* the split loop already draws its second UI chain onto the completed world
+   */
     if (!gpu_restore_raster(&hd_og.raster))
     {
         valid = 0;
@@ -3259,7 +3661,7 @@ typedef struct HD_FLARE_COMMAND
     HD_FLARE_CACHE *cache;
     HD_MODEL_DRAW draw;
     float x, y;
-    sint32 visible;
+    sint32 history_valid;
 } HD_FLARE_COMMAND;
 
 typedef struct HD_GAME_VIEW
@@ -3267,12 +3669,18 @@ typedef struct HD_GAME_VIEW
     const OBJECT *camera;
     uint32 projection, logical_height;
     uint32 player_hidden[2];
-    MATRIXF light, color;
+    MODEL *indicator;
+    MATRIXF indicator_matrix;
+    MATRIXF light, color, camera_light;
     TEXTURE background;
     RGBC horizon[2];
     float background_top, background_bottom, background_left, background_span;
     HD_FLARE_COMMAND flares[64];
     uint32 flare_count;
+    HD_FLARES *flare_visibility;
+    HD_FLARES_RESULT flare_result;
+    VID_TEXTURE *flare_parameters;
+    VID_RECT viewport;
 } HD_GAME_VIEW;
 
 static struct
@@ -3283,7 +3691,6 @@ static struct
     uint64 frame;
     float fraction;
     sint32 drawable_width, drawable_height;
-    RGBC flash;
     PSX_RECT display;
     HD_GAME_VIEW view[2];
     HD_VRAM vram;
@@ -3293,14 +3700,17 @@ static struct
     HD_CABLES *cables;
     HD_BLEND_QUEUE blended;
     VID_SHADER *color, *textured, *terrain_shader, *background_shader, *road_shader, *flash_shader, *mask_shader;
-    VID_MATERIAL *flash_material, *mask_material;
+    VID_MATERIAL *flash_material, *mask_material, *copy_material;
+    VID_TARGET *scene;
     VID_GEOMETRY *background_geometry;
     VID_MATERIAL *background_material;
     VID_TEXTURE *background_vram;
 } hd_game;
 
-static void hd_flares_reset(uint32 view)
+static void hd_game_flares_reset(uint32 view)
 {
+    hd_flares_reset(hd_game.view[view].flare_visibility);
+    memset(&hd_game.view[view].flare_result, 0, sizeof(hd_game.view[view].flare_result));
     HD_MODEL_STATE *model;
     for (model = hd_models; model != NULL; model = model->next)
     {
@@ -3327,16 +3737,8 @@ static HD_FLARE_CACHE *hd_flare_cache(MODEL *model, uint32 primitive, const void
         return NULL;
     cache->primitive = primitive;
     cache->instance = instance;
-    cache->probe[0] = vid_sample_create();
-    cache->probe[1] = vid_sample_create();
-    cache->mask[0] = vid_sample_create();
-    cache->mask[1] = vid_sample_create();
-    if (cache->probe[0] == NULL || cache->probe[1] == NULL || cache->mask[0] == NULL || cache->mask[1] == NULL || !hd_model_flare(model, state->resource, source, NULL, cache->pages))
+    if (!hd_model_flare(model, state->resource, source, NULL, cache->pages))
     {
-        vid_sample_free(cache->probe[0]);
-        vid_sample_free(cache->probe[1]);
-        vid_sample_free(cache->mask[0]);
-        vid_sample_free(cache->mask[1]);
         free(cache);
         return NULL;
     }
@@ -3389,8 +3791,14 @@ static sint32 hd_scene_flare(MODEL *model, uint32 primitive, const void *instanc
     command->draw.flare_sample_y = y;
     command->x = x;
     command->y = y;
-    command->visible = cache->frame[hd_game.current_view] != 0 && cache->frame[hd_game.current_view] + 1 == hd_game.frame && (vid_sample_color(cache->probe[hd_game.current_view]) & 0xF8F8F8) == 0xF8F8F8 && (!vid_mask_available() || vid_sample_color(cache->mask[hd_game.current_view]) == 0);
+    HD_FLARES_RESULT history = {0};
+    hd_flares_read(view->flare_visibility, &history);
+    command->history_valid = cache->frame[hd_game.current_view] != 0 && cache->frame[hd_game.current_view] + 1 == hd_game.frame && history.ready;
+    command->draw.flare_visibility = command->history_valid ? history.current : NULL;
+    command->draw.flare_slot = cache->slot[hd_game.current_view];
+    command->draw.flare_ready = command->history_valid;
     cache->frame[hd_game.current_view] = hd_game.frame;
+    cache->slot[hd_game.current_view] = view->flare_count - 1;
     pass.shader = hd_game.color;
     pass.depth_test = pass.depth_write = 1;
     pass.mask = vid_mask_available() ? VID_MASK_WRITE_CLEAR : 0;
@@ -3416,36 +3824,81 @@ static RGBC hd_flare_flash(RGBC sum, const RGBC *color, float x, float y)
     return sum;
 }
 
-static sint32 hd_flares_draw(HD_GAME_VIEW *view)
+static const char hd_flare_visibility_fragment[] = "uniform sampler2D uAux0;uniform sampler2D uAux1;uniform highp sampler2D "
+                                                   "uAux2;"
+                                                   "void main(){int slot=int(gl_FragCoord.x),count=int(uParams[0].x);"
+                                                   "if(slot==64){uvec3 sum=uvec3(0u);if(uParams[0].y==0.0){for(int "
+                                                   "i=0;i<64;++i){if(i>=count)break;vec4 p=texelFetch(uAux2,ivec2(0,i),0);"
+                                                   "if(p.w>0.5&&texelFetch(uAux1,ivec2(int(p.z),0),0).r>0.5)sum+=uvec3("
+                                                   "texelFetch(uAux2,ivec2(1,i),0).rgb);}}"
+                                                   "sum=min(sum,uvec3(255u));outColor=vec4(vec3((sum&248u)|(sum>>5))/"
+                                                   "255.0,1.0);return;}"
+                                                   "bool visible=false;if(slot<count){ivec2 "
+                                                   "p=ivec2(texelFetch(uAux2,ivec2(0,slot),0).xy);vec3 "
+                                                   "color=texelFetch(uTex,p,0).rgb;"
+                                                   "visible=all(greaterThanEqual(color,vec3(247.5/"
+                                                   "255.0)))&&texelFetch(uAux0,p,0).r==0.0;}outColor=vec4(visible?1.0:0.0,0.0,"
+                                                   "0.0,1.0);}";
+
+static sint32 hd_game_flares_resolve(HD_GAME_VIEW *view)
 {
-    uint32 index;
-    sint32 masked = vid_mask_available();
-    if (masked && view->flare_count != 0)
+    if (view->flare_visibility == NULL)
     {
-        vid_uniforms(NULL, 0);
-        vid_pass(hd_game.mask_material);
-        if (!vid_submit(hd_game.background_geometry, NULL, 0, 6))
-            return 0;
+        HD_FLARES_CONFIG config = {0};
+        config.width = 65;
+        config.height = 1;
+        config.format = VID_RGBA8;
+        config.shader = hd_shaders[HD_SHADER_FLARE_VISIBILITY];
+        config.history_aux = 1;
+        view->flare_visibility = hd_flares_create(&config);
     }
-    for (index = 0; index < view->flare_count; ++index)
+    if (view->flare_parameters == NULL)
+        view->flare_parameters = vid_tex_create_fmt(2, 64, VID_RGBA32F);
+    if (view->flare_visibility == NULL || view->flare_parameters == NULL)
+        return 0;
+    float *records = (float *)vid_tex_data(view->flare_parameters);
+    if (records == NULL)
+        return 0;
+    memset(records, 0, 2 * 64 * 4 * sizeof(*records));
+    for (uint32 index = 0; index < view->flare_count; ++index)
     {
         HD_FLARE_COMMAND *command = &view->flares[index];
-        if (!vid_sample(command->cache->probe[hd_game.current_view], command->x, command->y))
-            return 0;
-        if (masked && !vid_sample_surface(command->cache->mask[hd_game.current_view], command->x, command->y))
-            return 0;
+        const MODEL_SOURCE_PRIM *source = command->model->hd->mesh->elements[command->cache->primitive].primitive.source;
+        float logical_height = command->draw.logical_height;
+        float logical_width = logical_height * view->viewport.w / view->viewport.h;
+        RGBC flash = hd_flare_flash((RGBC){0}, &source->color, (command->x - 0.5f) * logical_width, (command->y - 0.5f) * logical_height);
+        float *record = records + index * 8;
+        record[0] = (float)(view->viewport.x + (sint32)(command->x * view->viewport.w));
+        record[1] = (float)(hd_game.drawable_height - view->viewport.y - (sint32)(command->y * view->viewport.h) - 1);
+        record[2] = (float)command->draw.flare_slot;
+        record[3] = (float)command->history_valid;
+        record[4] = flash.r;
+        record[5] = flash.g;
+        record[6] = flash.b;
     }
-    for (index = 0; index < view->flare_count; ++index)
+    vid_tex_commit(view->flare_parameters);
+    HD_FLARES_FRAME frame = {0};
+    frame.stamp = hd_game.frame;
+    frame.texture = vid_target_texture(hd_game.scene);
+    frame.aux[0] = vid_target_surface_texture(hd_game.scene);
+    frame.aux[2] = view->flare_parameters;
+    frame.params[0] = (float)view->flare_count;
+    frame.params[1] = (float)hd_game.split;
+    return hd_flares_resolve(view->flare_visibility, &frame, &view->flare_result);
+}
+
+static sint32 hd_flares_draw(HD_GAME_VIEW *view)
+{
+    for (uint32 index = 0; index < view->flare_count; ++index)
     {
         HD_FLARE_COMMAND *command = &view->flares[index];
         MODEL *model = command->model;
         const HD_MODEL_ELEMENT *element = &model->hd->mesh->elements[command->cache->primitive];
         const MODEL_SOURCE_PRIM *source = element->primitive.source;
-        uint32 entry;
-        if (!command->visible)
+        if (!command->history_valid)
             continue;
         command->draw.flare_mode = 2;
-        for (entry = 0; entry < source->argument.run_count; ++entry)
+        for (uint32 entry = 0; entry < source->argument.run_count; ++entry)
         {
             HD_MODEL_PASS pass = {0};
             uint32 first = element->first + (entry + 1) * 6;
@@ -3461,54 +3914,52 @@ static sint32 hd_flares_draw(HD_GAME_VIEW *view)
             if (!hd_model_submit_vertices(model, &command->draw, &pass, first, 6))
                 return 0;
         }
-        /* the original fullscreen flash is linked only in the single-view branch */
-        if (hd_game.split == 0)
-        {
-            float height = command->draw.logical_height;
-            float width = height * command->draw.viewport_width / command->draw.viewport_height;
-            hd_game.flash = hd_flare_flash(hd_game.flash, &source->color, (command->x - 0.5f) * width, (command->y - 0.5f) * height);
-        }
     }
     return 1;
 }
 
 static sint32 hd_flash_draw(void)
 {
-    VID_MATERIAL_DATA *data;
-    if (hd_game.flash.rgbc == 0)
+    HD_GAME_VIEW *view = &hd_game.view[0];
+    if (hd_game.split != 0 || !view->flare_result.ready || view->flare_count == 0)
         return 1;
     if (hd_game.flash_material == NULL)
-    {
         hd_game.flash_material = vid_mat_create();
-        if (hd_game.flash_material == NULL)
-            return 0;
-    }
-    data = vid_mat_data(hd_game.flash_material);
+    if (hd_game.flash_material == NULL)
+        return 0;
+    VID_MATERIAL_DATA *data = vid_mat_data(hd_game.flash_material);
     data->shader = hd_game.flash_shader;
+    data->texture = view->flare_result.current;
     data->blend = VID_BLEND_ADD;
-    data->params[0] = ((hd_game.flash.r & 248) | (hd_game.flash.r >> 5)) / 255.0f;
-    data->params[1] = ((hd_game.flash.g & 248) | (hd_game.flash.g >> 5)) / 255.0f;
-    data->params[2] = ((hd_game.flash.b & 248) | (hd_game.flash.b >> 5)) / 255.0f;
     vid_mat_commit(hd_game.flash_material);
     vid_uniforms(NULL, 0);
     vid_pass(hd_game.flash_material);
     return vid_submit(hd_game.background_geometry, NULL, 0, 6);
 }
 
-static const char hd_background_vertex_shader[] = "layout(location=0) in vec4 aPos;out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;\n"
-                                                  "void main(){gl_Position=aPos;vUV=aPos.xy;vColor=vec4(1.0);vDepth=0.0;vFog=vec2(0.0);}\n";
+static const char hd_background_vertex_shader[] = "layout(location=0) in vec4 aPos;out vec2 vUV;out vec4 vColor;out float "
+                                                  "vDepth;out vec2 vFog;\n"
+                                                  "void "
+                                                  "main(){gl_Position=aPos;vUV=aPos.xy;vColor=vec4(1.0);vDepth=0.0;vFog=vec2("
+                                                  "0.0);}\n";
 
 static const char hd_background_fragment_shader[] = "uniform vec4 uDraw[8];\n"
-                                                    "uint vidPsxWord(ivec2 p){uvec4 q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));\n"
+                                                    "uint vidPsxWord(ivec2 p){uvec4 "
+                                                    "q=uvec4(round(texelFetch(uTex,p,0)*vec4(31.0,31.0,31.0,1.0)));\n"
                                                     "return q.r|(q.g<<5)|(q.b<<10)|(q.a<<15);}\n" VID_PSX_SAMPLING_GLSL "void main(){vec3 ray=vec3(vUV.x/uDraw[3].x,-vUV.y/uDraw[3].y,1.0);\n"
-                                                    "vec3 direction=vec3(dot(uDraw[0].xyz,ray),dot(uDraw[1].xyz,ray),dot(uDraw[2].xyz,ray));\n"
+                                                    "vec3 "
+                                                    "direction=vec3(dot(uDraw[0].xyz,ray),dot(uDraw[1].xyz,ray),dot(uDraw[2]."
+                                                    "xyz,ray));\n"
                                                     "float distance=abs(direction.z)>0.000001?-uDraw[2].w/direction.z:-1.0;\n"
                                                     "vec2 point=vec2(uDraw[0].w,uDraw[1].w)+distance*direction.xy;\n"
                                                     "vec3 color=point.y<uDraw[3].w?uDraw[4].rgb:uDraw[5].rgb;\n"
-                                                    "if(distance>0.0&&uDraw[7].x!=0.0&&point.y>=uDraw[3].z&&point.y<uDraw[3].w){\n"
+                                                    "if(distance>0.0&&uDraw[7].x!=0.0&&point.y>=uDraw[3].z&&point.y<uDraw[3].w)"
+                                                    "{\n"
                                                     "vec2 uv=vec2(fract((point.x-uDraw[7].z)/uDraw[7].w),\n"
                                                     "(point.y-uDraw[3].z)/(uDraw[3].w-uDraw[3].z))*(uDraw[6].zw-1.0)+0.5;\n"
-                                                    "uint word;vec4 image=vidPsxSample(uv,uint(uDraw[4].w),uint(uDraw[5].w),ivec4(uDraw[6]),1u,0u,uDraw[7].y!=0.0,false,word);\n"
+                                                    "uint word;vec4 "
+                                                    "image=vidPsxSample(uv,uint(uDraw[4].w),uint(uDraw[5].w),ivec4(uDraw[6]),"
+                                                    "1u,0u,uDraw[7].y!=0.0,false,word);\n"
                                                     "if(image.a!=0.0)color=image.rgb;}outColor=vec4(color,1.0);}\n";
 
 static sint32 hd_background_draw(const HD_GAME_VIEW *view, const MATRIXF *pose, const HD_MODEL_DRAW *draw)
@@ -3681,7 +4132,9 @@ static sint32 hd_scene_junctions(const MATRIXF *camera, const MATRIXF *camera_li
         matrix.t[1] = transformed.vy;
         matrix.t[2] = transformed.vz;
         draw->ambient = (VEC3F){0.25f, 0.25f, 0.25f};
-        if (!hd_scene_model(junction->model, junction, &matrix, camera_light, draw, render))
+        HD_MODEL_DRAW junction_draw = *draw;
+        junction_draw.depth_bias = -16;
+        if (!hd_scene_model(junction->model, junction, &matrix, camera_light, &junction_draw, render))
             return 0;
     }
     return 1;
@@ -3714,7 +4167,7 @@ static sint32 hd_scene_object(const OBJECT *object, const MATRIXF *parent, const
     CompMatrixf(parent, &local, &composed);
     if (root)
     {
-        float radius = fmaxf(object->hd_previous_extent, object->hd_current_extent);
+        float radius = fmaxf(object->hd_previous_extent, object->hd_current_extent) * hd_camera_radius_scale(parent);
         VECTORF center = {composed.t[0], composed.t[1], composed.t[2]};
         if (!hd_sphere_visible(&center, radius, draw))
         {
@@ -3750,7 +4203,8 @@ static sint32 hd_scene_object(const OBJECT *object, const MATRIXF *parent, const
         if (!hd_scene_object(child, &composed, flat, camera_light, draw, render, view, 0))
             return 0;
     }
-    if (root && (flags & 8) != 0 && object->slot.ground != NULL)
+    /* depth shadows replace the original vehicle blob in HD only */
+    if (root && (flags & 8) != 0 && object->slot.ground != NULL && !(draw->shadows && object->type == &vehicle_type))
     {
         MATRIXF ground, matrix;
         if (object->slot.ground->hd == NULL || !hd_transform_read(&object->slot.ground->hd->transform, draw->fraction, &ground))
@@ -3883,11 +4337,14 @@ void hd_transition_clear(void)
 }
 
 static const char hd_transition_vertex_shader[] = "layout(location=0) in vec4 aPos;layout(location=1) in vec2 aUV;"
-                                        "uniform vec4 uDraw[5];out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;"
-                                        "void main(){vec3 p=vec3(aPos.x*uDraw[3].z,aPos.y,0.0);"
-                                        "p=vec3(dot(uDraw[0].xyz,p)+uDraw[0].w,dot(uDraw[1].xyz,p)+uDraw[1].w,dot(uDraw[2].xyz,p)+uDraw[2].w);"
-                                        "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z-2.0,p.z);"
-                                        "vUV=vec2(aUV.x/320.0,1.0-aUV.y/240.0);vColor=vec4(1.0);vDepth=0.0;vFog=vec2(0.0);}";
+                                                  "uniform vec4 uDraw[5];out vec2 vUV;out vec4 vColor;out float vDepth;out "
+                                                  "vec2 vFog;"
+                                                  "void main(){vec3 p=vec3(aPos.x*uDraw[3].z,aPos.y,0.0);"
+                                                  "p=vec3(dot(uDraw[0].xyz,p)+uDraw[0].w,dot(uDraw[1].xyz,p)+uDraw[1].w,dot("
+                                                  "uDraw[2].xyz,p)+uDraw[2].w);"
+                                                  "gl_Position=vec4(p.x*uDraw[3].x,-p.y*uDraw[3].y,p.z-2.0,p.z);"
+                                                  "vUV=vec2(aUV.x/320.0,1.0-aUV.y/"
+                                                  "240.0);vColor=vec4(1.0);vDepth=0.0;vFog=vec2(0.0);}";
 
 sint32 hd_transition_capture(void)
 {
@@ -4045,12 +4502,23 @@ static void hd_game_free(void)
     hd_cables_free(hd_game.cables);
     vid_mat_free(hd_game.background_material);
     vid_mat_free(hd_game.flash_material);
+    vid_mat_free(hd_game.copy_material);
+    vid_target_free(hd_game.scene);
+    for (uint32 index = 0; index < 2; ++index)
+    {
+        HD_GAME_VIEW *view = &hd_game.view[index];
+        hd_flares_free(view->flare_visibility);
+        vid_tex_free(view->flare_parameters);
+    }
     vid_mat_free(hd_game.mask_material);
     vid_mesh_free(hd_game.background_geometry);
     free(hd_game.blended.commands);
     hd_ui_free(hd_game.ui);
     hd_vram_free(&hd_game.vram);
     memset(&hd_game, 0, sizeof(hd_game));
+    vid_target_free(hd_shadows.depth);
+    vid_tex_free(hd_shadows.records);
+    memset(&hd_shadows, 0, sizeof(hd_shadows));
     for (uint32 index = 0; index < HD_SHADER_COUNT; ++index)
     {
         vid_shader_free(hd_shaders[index]);
@@ -4068,12 +4536,20 @@ sint32 hd_shaders_initialize(void)
     hd_shaders[HD_SHADER_MODEL_TEXTURE] = vid_shader_create(hd_model_vertex_shader, hd_model_texture_fragment);
     hd_shaders[HD_SHADER_UI] = vid_shader_create(hd_ui_vertex_shader, hd_ui_fragment_shader);
     hd_shaders[HD_SHADER_BITMAP] = vid_shader_create(hd_bitmap_vertex_shader, "void main(){outColor=vec4(texture(uTex,vUV).rgb,1.0);}");
-    hd_shaders[HD_SHADER_TRANSITION] = vid_shader_create(hd_transition_vertex_shader, "uniform vec4 uDraw[5];void main(){vec3 c=texture(uTex,vUV).rgb;if(all(equal(c,vec3(0.0))))discard;outColor=vec4(max(c*uDraw[3].w-uDraw[4].rgb,vec3(0.0)),1.0);}");
-    hd_shaders[HD_SHADER_TERRAIN] = vid_shader_create(hd_terrain_vertex_shader, hd_ground_texture_fragment);
+    hd_shaders[HD_SHADER_TRANSITION] = vid_shader_create(hd_transition_vertex_shader,
+                                                         "uniform vec4 uDraw[5];void main(){vec3 "
+                                                         "c=texture(uTex,vUV).rgb;if(all(equal(c,vec3(0.0))))discard;outColor="
+                                                         "vec4(max(c*uDraw[3].w-uDraw[4].rgb,vec3(0.0)),1.0);}");
+    hd_shaders[HD_SHADER_TERRAIN] = vid_shader_create(hd_terrain_vertex_shader, hd_terrain_texture_fragment);
     hd_shaders[HD_SHADER_ROAD] = vid_shader_create(hd_road_vertex_shader, hd_ground_texture_fragment);
-    hd_shaders[HD_SHADER_FLASH] = vid_shader_create(NULL, "void main(){outColor=vec4(uParams[0].rgb,1.0);}");
-    hd_shaders[HD_SHADER_MASK] = vid_shader_create(NULL, "layout(location=1) out vec4 sourceMask;void main(){outColor=vec4(0.0);sourceMask=vec4(1.0);}");
+    hd_shaders[HD_SHADER_FLASH] = vid_shader_create(NULL, "void main(){outColor=texelFetch(uTex,ivec2(64,0),0);}");
+    hd_shaders[HD_SHADER_MASK] = vid_shader_create(NULL,
+                                                   "layout(location=1) out vec4 sourceMask;void "
+                                                   "main(){outColor=vec4(0.0);sourceMask=vec4(1.0);}");
     hd_shaders[HD_SHADER_BACKGROUND] = vid_shader_create(hd_background_vertex_shader, hd_background_fragment_shader);
+    hd_shaders[HD_SHADER_SHADOW] = vid_shader_create(hd_model_vertex_shader, hd_model_shadow_fragment);
+    hd_shaders[HD_SHADER_FLARE_VISIBILITY] = vid_shader_create(NULL, hd_flare_visibility_fragment);
+    hd_shaders[HD_SHADER_COPY] = vid_shader_create(NULL, "void main(){outColor=texelFetch(uTex,ivec2(gl_FragCoord.xy),0);}");
     for (uint32 index = 0; index < HD_SHADER_COUNT; ++index)
     {
         if (hd_shaders[index] == NULL)
@@ -4172,8 +4648,8 @@ sint32 hd_game_mode(sint32 active)
     hd_game.fraction = 1;
     gpu_set_raster(!active);
     hd_og.pending = 0;
-    hd_flares_reset(0);
-    hd_flares_reset(1);
+    hd_game_flares_reset(0);
+    hd_game_flares_reset(1);
     return 1;
 }
 
@@ -4190,8 +4666,8 @@ sint32 hd_game_begin(uint32 split, const DISPENV *display, sint32 active)
         hd_og.pending = 0;
     if (changed || split != hd_game.split)
     {
-        hd_flares_reset(0);
-        hd_flares_reset(1);
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
     }
     if (!hd_common_prepare())
         return -1;
@@ -4247,7 +4723,7 @@ void hd_game_reset_camera(const OBJECT *camera)
     for (view = 0; view < 2; ++view)
     {
         if (hd_game.view[view].camera == camera)
-            hd_flares_reset(view);
+            hd_game_flares_reset(view);
     }
 }
 
@@ -4258,8 +4734,9 @@ void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 
     XASSERT(index < 2);
     view = &hd_game.view[index];
     if (view->camera != camera || view->projection != projection || view->logical_height != logical_height)
-        hd_flares_reset(index);
+        hd_game_flares_reset(index);
     view->camera = camera;
+    view->indicator = NULL;
     view->projection = projection;
     view->logical_height = logical_height;
     view->light = hd_matrix_float(&lighting.world);
@@ -4278,6 +4755,15 @@ void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 
     hd_game.views = index + 1;
 }
 
+void hd_game_indicator(MODEL *model, const MATRIX *matrix)
+{
+    if (hd_game.views == 0 || hd_game.views > 2)
+        return;
+    HD_GAME_VIEW *view = &hd_game.view[hd_game.views - 1];
+    view->indicator = model;
+    view->indicator_matrix = hd_matrix_float(matrix);
+}
+
 static void hd_game_ui_observe(void *context, const GpuDrawPrimitive *source)
 {
     GpuDrawPrimitive primitive;
@@ -4293,7 +4779,8 @@ static void hd_game_ui_observe(void *context, const GpuDrawPrimitive *source)
         hd_game.ui_valid = 0;
         return;
     }
-    /* split UI can target either source page before the completed frame is shown */
+    /* split UI can target either source page before the completed frame is shown
+   */
     page_y = primitive.clip[1] / hd_game.display.h * hd_game.display.h;
     for (index = 0; index < primitive.count; ++index)
     {
@@ -4384,6 +4871,175 @@ sint32 hd_world_snapshot(uint64 tick, sint32 reset)
     return 1;
 }
 
+static sint32 hd_shadow_projection(MATRIXF *projection, const VEC3F *center, const VEC3F *sun, float radius)
+{
+    VEC3F ray = {-sun->x, -sun->y, -sun->z}, right, up;
+    float length = sqrtf(ray.x * ray.x + ray.y * ray.y + ray.z * ray.z);
+    if (!(length > 0) || !(radius > 0))
+        return 0;
+    ray.x /= length;
+    ray.y /= length;
+    ray.z /= length;
+    right = (VEC3F){ray.z, 0, -ray.x};
+    length = hypotf(right.x, right.z);
+    if (length < 0.0001f)
+        right = (VEC3F){1, 0, 0};
+    else
+    {
+        right.x /= length;
+        right.z /= length;
+    }
+    up = (VEC3F){ray.y * right.z - ray.z * right.y, ray.z * right.x - ray.x * right.z, ray.x * right.y - ray.y * right.x};
+    VEC3F basis[3] = {right, up, ray};
+    for (uint32 row = 0; row < 3; ++row)
+    {
+        float extent = row == 2 ? radius * 4 : radius;
+        float offset = basis[row].x * center->x + basis[row].y * center->y + basis[row].z * center->z;
+        if (row < 2)
+        {
+            float texel = 2 * radius / HD_SHADOW_SIZE;
+            offset = floorf(offset / texel + 0.5f) * texel;
+        }
+        projection->m[row][0] = basis[row].x / extent;
+        projection->m[row][1] = basis[row].y / extent;
+        projection->m[row][2] = basis[row].z / extent;
+        projection->t[row] = -offset / extent;
+    }
+    return 1;
+}
+
+static sint32 hd_shadow_object(const OBJECT *object, const MATRIXF *parent, HD_MODEL_DRAW *draw, sint32 root)
+{
+    MATRIXF local, world;
+    if ((object->flags & 16) != 0)
+        return 1;
+    /* first-person visibility only hides color; body and wheels remain casters */
+    if (root)
+    {
+        if (!hd_object_world_matrix(object, draw->fraction, &world))
+            return 0;
+    }
+    else
+    {
+        if (!hd_transform_read(&object->hd_transform, draw->fraction, &local))
+            return 0;
+        CompMatrixf(parent, &local, &world);
+    }
+    MODEL *model = object->model;
+    if (model != NULL)
+    {
+        if (!hd_model_prepare(model))
+            return 0;
+        MATRIXF projection = draw->view;
+        CompMatrixf(&projection, &world, &draw->view);
+        for (uint32 index = 0; index < model->hd->mesh->count; ++index)
+        {
+            const HD_MODEL_ELEMENT *element = &model->hd->mesh->elements[index];
+            uint32 semi = element->primitive.source->color.code & 2;
+            if (element->count != 3 || (!element->textured && semi))
+                continue;
+            HD_MODEL_PASS pass = {0};
+            pass.shader = hd_shaders[HD_SHADER_SHADOW];
+            pass.vram = hd_game.vram.image;
+            pass.depth_test = pass.depth_write = 1;
+            pass.opacity = pass.intensity = 1;
+            pass.stp_class = semi ? 1 : 0;
+            uint32 run = 1;
+            while (index + run < model->hd->mesh->count)
+            {
+                const HD_MODEL_ELEMENT *next = &model->hd->mesh->elements[index + run];
+                if (next->count != 3 || (next->primitive.source->color.code & 2) != semi || (semi && !next->textured))
+                    break;
+                ++run;
+            }
+            if (!hd_model_submit(model, draw, &pass, index, run))
+                return 0;
+            index += run - 1;
+        }
+        draw->view = projection;
+    }
+    for (const OBJECT *child = object->child; child != NULL; child = child->next)
+    {
+        if (!hd_shadow_object(child, &world, draw, 0))
+            return 0;
+    }
+    return 1;
+}
+
+static sint32 hd_shadows_capture(float fraction)
+{
+    const OBJECT_NODE *node;
+    VEC3F sun = {(float)level_sun_dir.vx, (float)level_sun_dir.vy, (float)level_sun_dir.vz};
+    hd_shadows.ready = 0;
+    hd_shadows.count = 0;
+    if (sun.x == 0 && sun.y == 0 && sun.z == 0)
+        return 1;
+    for (node = object_active.head.next; node != NULL && node->next != NULL; node = node->next)
+    {
+        const OBJECT *object = node->object;
+        if (object->type != &vehicle_type)
+            continue;
+        if (hd_shadows.count == HD_SHADOW_CARS)
+            break;
+        MATRIXF world;
+        if (!hd_object_world_matrix(object, fraction, &world))
+            return 0;
+        VEC3F center = {world.t[0], world.t[1], world.t[2]};
+        /* power-of-two footprints keep texel density stable across animation and
+     * LOD */
+        float radius = 65536, extent = fmaxf(object->hd_previous_extent, object->hd_current_extent) * 1.25f;
+        while (radius < extent)
+        {
+            radius *= 2;
+        }
+        if (!hd_shadow_projection(&hd_shadows.projection[hd_shadows.count], &center, &sun, radius))
+            return 0;
+        hd_shadows.caster[hd_shadows.count++] = object;
+    }
+    if (hd_shadows.count == 0)
+        return 1;
+    if (hd_shadows.depth == NULL)
+        hd_shadows.depth = vid_target_create_depth_array(HD_SHADOW_SIZE, HD_SHADOW_CARS);
+    if (hd_shadows.records == NULL)
+        hd_shadows.records = vid_tex_create_fmt(4, HD_SHADOW_CARS, VID_RGBA32F);
+    if (hd_shadows.depth == NULL || hd_shadows.records == NULL)
+        return 0;
+    float *records = (float *)vid_tex_data(hd_shadows.records);
+    if (records == NULL || !vid_begin(0, 0, 0))
+        return 0;
+    memset(records, 0, sizeof(float) * 4 * 4 * HD_SHADOW_CARS);
+    for (uint32 layer = 0; layer < hd_shadows.count; ++layer)
+    {
+        HD_MODEL_DRAW draw = {0};
+        draw.view = hd_shadows.projection[layer];
+        draw.fraction = fraction;
+        draw.near_z = draw.focal_x = draw.focal_y = 1;
+        draw.far_z = 2;
+        draw.shadow_depth = 1;
+        if (!(layer == 0 ? vid_target_select_depth_layer(hd_shadows.depth, layer) : vid_target_next_part(layer)))
+        {
+            vid_cancel();
+            return 0;
+        }
+        vid_viewport((VID_RECT){0, 0, HD_SHADOW_SIZE, HD_SHADOW_SIZE});
+        for (uint32 row = 0; row < 3; ++row)
+        {
+            memcpy(records + layer * 16 + row * 4, draw.view.m[row], sizeof(float) * 3);
+            records[layer * 16 + row * 4 + 3] = draw.view.t[row];
+        }
+        if (!hd_shadow_object(hd_shadows.caster[layer], NULL, &draw, 1))
+        {
+            vid_cancel();
+            return 0;
+        }
+    }
+    if (!vid_end())
+        return 0;
+    vid_tex_commit(hd_shadows.records);
+    hd_shadows.ready = 1;
+    return 1;
+}
+
 sint32 hd_game_present(float fraction)
 {
     sint32 width, height, result;
@@ -4403,19 +5059,26 @@ sint32 hd_game_present(float fraction)
     {
         hd_game.drawable_width = width;
         hd_game.drawable_height = height;
-        hd_flares_reset(0);
-        hd_flares_reset(1);
-    }
-    if (!hd_screen_begin(width, height, 1))
-    {
-        return 0;
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
     }
     if (hd_pause.active)
         fraction = hd_game.fraction;
     else if (!hd_render_offscreen)
         hd_game.fraction = fraction;
+    if (hd_game.scene == NULL)
+        hd_game.scene = vid_target_create_masked_surface();
+    if (!hd_shadows_capture(fraction) || hd_game.scene == NULL)
+        return 0;
+    hd_feedback.screen_ready = 0;
+    if (!vid_begin(0, 0, 0))
+        return 0;
+    if (!vid_target_select_offscreen(hd_game.scene))
+    {
+        vid_cancel();
+        return 0;
+    }
     ++hd_game.frame;
-    hd_game.flash = (RGBC){0};
     render.color = hd_game.color;
     render.textured = hd_game.textured;
     render.vram = hd_game.vram.image;
@@ -4446,17 +5109,20 @@ sint32 hd_game_present(float fraction)
         }
         if (viewport.w <= 0 || viewport.h <= 0)
             continue;
-        if (!hd_camera_view_matrix(view->camera, fraction, &camera) || !hd_object_world_matrix(view->camera, fraction, &pose))
+        if (!hd_camera_view_matrix(view->camera, fraction, &camera) || !hd_camera_pose(view->camera, fraction, &pose))
         {
             vid_cancel();
-            hd_flares_reset(0);
-            hd_flares_reset(1);
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
             return 0;
         }
         flat = camera;
         hd_matrix_remove_yaw(&flat);
         MulMatrix0f(&view->light, &pose, &camera_light);
+        view->camera_light = camera_light;
         draw.color = view->color;
+        draw.shadow_world = pose;
+        draw.shadows = hd_shadows.ready;
         draw.focal_y = 2.0f * view->projection / view->logical_height;
         draw.focal_x = draw.focal_y * viewport.h / viewport.w;
         draw.near_z = 256;
@@ -4468,13 +5134,106 @@ sint32 hd_game_present(float fraction)
         bounds = hd_view_bounds(&camera, &draw);
         draw.atmosphere = hd_world_atmosphere(hd_game.terrain->fog, hd_game.terrain->horizon);
         vid_viewport(viewport);
+        view->viewport = viewport;
         sint32 valid = hd_background_draw(view, &pose, &draw) && hd_ground_draw(hd_game.terrain, hd_game.roads, hd_game.vram.image, &camera, &draw, index, &bounds);
-        if (!valid || !hd_scene_junctions(&camera, &camera_light, &draw, &render) || !hd_scene_list(&object_active, &camera, &flat, &camera_light, &draw, &render, view) || !hd_scene_tree(object_tree, &bounds, &camera, &flat, &camera_light, &draw, &render, view) || !hd_cables_draw(hd_game.cables, hd_game.color, &camera, &draw) || !hd_scene_sun(&camera, &camera_light, &draw, &render) || !hd_blend_draw(&hd_game.blended) || !hd_flares_draw(view))
+        if (!valid || !hd_scene_junctions(&camera, &camera_light, &draw, &render) || !hd_scene_list(&object_active, &camera, &flat, &camera_light, &draw, &render, view) || !hd_scene_tree(object_tree, &bounds, &camera, &flat, &camera_light, &draw, &render, view) || !hd_cables_draw(hd_game.cables, hd_game.color, &camera, &draw) || !hd_scene_sun(&camera, &camera_light, &draw, &render) || !hd_blend_draw(&hd_game.blended))
         {
             vid_cancel();
-            hd_flares_reset(0);
-            hd_flares_reset(1);
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
             return 0;
+        }
+        if (view->flare_count != 0)
+        {
+            vid_uniforms(NULL, 0);
+            vid_pass(hd_game.mask_material);
+            if (!vid_submit(hd_game.background_geometry, NULL, 0, 6))
+            {
+                vid_cancel();
+                return 0;
+            }
+        }
+    }
+    if (!vid_end())
+    {
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
+        return 0;
+    }
+    for (index = 0; index < hd_game.views; ++index)
+    {
+        if (!hd_game_flares_resolve(&hd_game.view[index]))
+        {
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
+            return 0;
+        }
+    }
+    if (!hd_screen_begin(width, height, 1))
+    {
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
+        return 0;
+    }
+    if (hd_game.copy_material == NULL)
+        hd_game.copy_material = vid_mat_create();
+    if (hd_game.copy_material == NULL)
+    {
+        vid_cancel();
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
+        return 0;
+    }
+    VID_MATERIAL_DATA *copy = vid_mat_data(hd_game.copy_material);
+    copy->shader = hd_shaders[HD_SHADER_COPY];
+    copy->texture = vid_target_texture(hd_game.scene);
+    vid_mat_commit(hd_game.copy_material);
+    vid_viewport((VID_RECT){0, 0, width, height});
+    vid_uniforms(NULL, 0);
+    vid_pass(hd_game.copy_material);
+    if (!vid_submit(hd_game.background_geometry, NULL, 0, 6))
+    {
+        vid_cancel();
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
+        return 0;
+    }
+    for (index = 0; index < hd_game.views; ++index)
+    {
+        hd_game.current_view = index;
+        vid_viewport(hd_game.view[index].viewport);
+        if (!hd_flares_draw(&hd_game.view[index]))
+        {
+            vid_cancel();
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
+            return 0;
+        }
+        HD_GAME_VIEW *view = &hd_game.view[index];
+        if (view->indicator != NULL)
+        {
+            HD_MODEL_DRAW draw = {0};
+            HD_MODEL_RENDER render = {0};
+            draw.view = view->indicator_matrix;
+            MulMatrix0f(&view->camera_light, &view->indicator_matrix, &draw.light);
+            draw.color = view->color;
+            draw.ambient = (VEC3F){0.25f, 0.25f, 0.25f};
+            draw.focal_y = 2.0f * view->projection / view->logical_height;
+            draw.focal_x = draw.focal_y * view->viewport.h / view->viewport.w;
+            draw.near_z = 256;
+            draw.far_z = 8388608;
+            draw.fraction = fraction;
+            render.color = hd_game.color;
+            render.textured = hd_game.textured;
+            render.vram = hd_game.vram.image;
+            render.depth_test = render.depth_write = render.cull = 1;
+            if (!vid_clear_depth() || !hd_model_prepare(view->indicator) || !hd_model_render(view->indicator, &draw, &render, 0, view->indicator->hd->mesh->count))
+            {
+                vid_cancel();
+                hd_game_flares_reset(0);
+                hd_game_flares_reset(1);
+                return 0;
+            }
         }
     }
     vid_viewport((VID_RECT){0, 0, width, height});
@@ -4483,16 +5242,16 @@ sint32 hd_game_present(float fraction)
         if (!hd_ui_draw(hd_game.ui, hd_game.vram.image, (logical_width - 320) * 0.5f, 0, logical_width, 240))
         {
             vid_cancel();
-            hd_flares_reset(0);
-            hd_flares_reset(1);
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
             return 0;
         }
     }
     if (!hd_flash_draw())
     {
         vid_cancel();
-        hd_flares_reset(0);
-        hd_flares_reset(1);
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
         return 0;
     }
     if (hd_pause.active)
@@ -4501,14 +5260,20 @@ sint32 hd_game_present(float fraction)
         if (!hd_ui_draw(hd_pause.ui, hd_game.vram.image, (logical_width - 320) * 0.5f, 0, logical_width, 240))
         {
             vid_cancel();
+            hd_game_flares_reset(0);
+            hd_game_flares_reset(1);
             return 0;
         }
     }
     result = hd_screen_end();
+    for (index = 0; index < hd_game.views; ++index)
+    {
+        hd_flares_finish(hd_game.view[index].flare_visibility, result);
+    }
     if (!result)
     {
-        hd_flares_reset(0);
-        hd_flares_reset(1);
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
     }
     return result;
 }
@@ -4525,8 +5290,8 @@ sint32 hd_game_transition_source(void)
         uint64 frame = hd_game.frame;
         hd_render_offscreen = 1;
         hd_game.active = 1;
-        hd_flares_reset(0);
-        hd_flares_reset(1);
+        hd_game_flares_reset(0);
+        hd_game_flares_reset(1);
         valid = hd_game_present(1) && hd_game.frame != frame;
         if (valid && (hd_game.view[0].flare_count != 0 || (hd_game.views == 2 && hd_game.view[1].flare_count != 0)))
             valid = hd_game_present(1);
@@ -4584,8 +5349,8 @@ sint32 hd_pause_mode(void)
         return 0;
     hd_game.active = active;
     gpu_set_raster(!active);
-    hd_flares_reset(0);
-    hd_flares_reset(1);
+    hd_game_flares_reset(0);
+    hd_game_flares_reset(1);
     return 1;
 }
 
@@ -4654,8 +5419,8 @@ void hd_pause_end(void)
     hd_pause_release();
     hd_ui_clear(hd_pause.ui);
     hd_packets_clear();
-    hd_flares_reset(0);
-    hd_flares_reset(1);
+    hd_game_flares_reset(0);
+    hd_game_flares_reset(1);
     if (!hd_game.active)
     {
         if (!hd_og_begin(&hd_game.display))
@@ -4675,14 +5440,26 @@ void hd_game_end(void)
     hd_game.active = 0;
     hd_game.views = 0;
     hd_game.blended.count = 0;
-    hd_flares_reset(0);
-    hd_flares_reset(1);
+    hd_shadows.ready = 0;
+    hd_shadows.count = 0;
+    for (uint32 layer = 0; layer < HD_SHADOW_CARS; ++layer)
+    {
+        hd_shadows.caster[layer] = NULL;
+    }
+    hd_game_flares_reset(0);
+    hd_game_flares_reset(1);
     hd_terrain_free(hd_game.terrain);
     hd_game.terrain = NULL;
     hd_roads_free(hd_game.roads);
     hd_game.roads = NULL;
     hd_cables_free(hd_game.cables);
     hd_game.cables = NULL;
+    for (uint32 index = 0; index < 2; ++index)
+    {
+        HD_GAME_VIEW *view = &hd_game.view[index];
+        hd_flares_free(view->flare_visibility);
+        vid_tex_free(view->flare_parameters);
+    }
     memset(hd_game.view, 0, sizeof(hd_game.view));
     gpu_set_raster(1);
 }
@@ -5421,7 +6198,8 @@ static sint32 hd_loading_font_source(const TEXTURE *texture)
     for (region = 0; region < ((texture->page >> 7 & 3) < 2 ? 2u : 1u); ++region)
     {
         const PSX_RECT *rectangle = &rectangles[region];
-        /* only font atlas and palette words are retained, never framebuffer pixels */
+        /* only font atlas and palette words are retained, never framebuffer pixels
+     */
         if (rectangle->x < 0 || rectangle->y < 0 || (rectangle->x < 320 && rectangle->y < 480) || rectangle->w <= 0 || rectangle->h <= 0 || rectangle->x + rectangle->w > GPU_VRAM_WIDTH || rectangle->y + rectangle->h > GPU_VRAM_HEIGHT)
             return 0;
         for (y = (uint32)rectangle->y; y < (uint32)(rectangle->y + rectangle->h); ++y)

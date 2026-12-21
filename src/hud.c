@@ -739,5 +739,6 @@ void hud_draw_indicator(const VEHICLE *player)
     matrix.t[0] = -1792;
     matrix.t[1] = 6144;
     matrix.t[2] = 8192;
+    hd_game_indicator(model, &matrix);
     model_draw(model, &matrix, ordering_table);
 }

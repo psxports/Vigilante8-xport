@@ -39,6 +39,7 @@ typedef struct FOLLOW_CAMERA
     TIMED_PATH path;
 } FOLLOW_CAMERA;
 
+extern const OBJECT_TYPE follow_camera_type;
 extern const OBJECT_HANDLER follow_camera_handler;
 FOLLOW_CAMERA *follow_camera_create(OBJECT *owner, uint32 mode);
 

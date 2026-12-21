@@ -109,7 +109,7 @@ static void follow_camera_release_payload(OBJECT *object)
     timed_path_release(&((FOLLOW_CAMERA *)object)->path);
 }
 
-static const OBJECT_TYPE follow_camera_type = {sizeof(FOLLOW_CAMERA), follow_camera_release_payload};
+const OBJECT_TYPE follow_camera_type = {sizeof(FOLLOW_CAMERA), follow_camera_release_payload};
 const OBJECT_HANDLER follow_camera_handler = {follow_camera_callback};
 
 uint32 follow_camera_set_viewport(FOLLOW_CAMERA *camera)

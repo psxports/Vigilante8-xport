@@ -45,7 +45,7 @@ typedef struct HD_MODEL_ELEMENT
     uint32 first, count;
     uint16 material;
     uint16 page;
-    uint8 textured, gouraud, lit, overlay;
+    uint8 textured, gouraud, lit, overlay, ordered;
 } HD_MODEL_ELEMENT;
 
 /* source views remain borrowed until the owning model and resource are released */
@@ -53,7 +53,7 @@ typedef struct HD_MODEL_MESH
 {
     VID_GEOMETRY *geometry;
     HD_MODEL_ELEMENT *elements;
-    uint32 count, overlays;
+    uint32 count, overlays, ordered;
 } HD_MODEL_MESH;
 
 HD_MODEL_MESH *hd_model_mesh_create(const MODEL *model, const RESOURCE *resource);
@@ -140,9 +140,14 @@ typedef struct HD_MODEL_DRAW
     float logical_height;
     uint32 flare_mode;
     float flare_sample_x, flare_sample_y;
+    VID_TEXTURE *flare_visibility;
+    uint32 flare_slot, flare_ready;
     float line_near_z;
     float center_x, center_y;
+    float depth_bias;
     HD_ATMOSPHERE atmosphere;
+    MATRIXF shadow_world;
+    uint32 shadows, shadow_depth;
 } HD_MODEL_DRAW;
 
 typedef struct HD_MODEL_PASS
@@ -190,6 +195,7 @@ sint32 hd_shaders_initialize(void);
 sint32 hd_game_begin(uint32 split, const DISPENV *display, sint32 active);
 sint32 hd_game_mode(sint32 active);
 void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 logical_height);
+void hd_game_indicator(MODEL *model, const MATRIX *matrix);
 void hd_game_reset_camera(const OBJECT *camera);
 void hd_game_ui(const uint32 *first, const uint32 *end);
 void hd_game_ui_end(void);
