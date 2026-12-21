@@ -166,6 +166,11 @@ uint32 input_init(void)
     }
     memset(&input_buttons, 0, sizeof(input_buttons));
     PadInitDirect((uint8 *)&input_queue.live[0], (uint8 *)&input_queue.live[1]);
+    for (lane = 0; lane < 2; ++lane)
+    {
+        pad_rumble[lane].init_state = 0;
+        PadSetAct(lane << 4, pad_rumble[lane].output, sizeof(pad_rumble[lane].output));
+    }
     xport_input_init();
     PadStartCom();
     psx_bios_vsync_callback(input_sample_pad);
