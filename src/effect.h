@@ -5,6 +5,21 @@
 #include "pickup.h"
 #include "fixed_math.h"
 
+typedef struct GROUP_PARTICLE
+{
+    OBJECT object;
+    SVECTOR3 spin;
+    VECTOR3 vel;
+    uint32 lifetime;
+} GROUP_PARTICLE;
+
+typedef struct SPARK_PARTICLE
+{
+    OBJECT object;
+    uint8 lifetime;
+    VECTOR3 vel;
+} SPARK_PARTICLE;
+
 typedef struct EFFECT_PARTICLE
 {
     OBJECT object;
@@ -20,6 +35,33 @@ typedef struct PARTICLE_EMITTER
     RESOURCE *res;
 } PARTICLE_EMITTER;
 
+typedef struct SPIRAL_EMITTER
+{
+    OBJECT object;
+    uint16 timer, period;
+    uint32 radial_step;
+    sint32 vertical;
+    uint16 phase_step, pitch_step, tpl;
+    RESOURCE *res;
+} SPIRAL_EMITTER;
+
+typedef struct SPIRAL_PARTICLE
+{
+    OBJECT object;
+    uint16 phase_step, pitch_step, orbit_phase;
+    sint32 vertical_vel;
+    uint32 radius, radial_step;
+} SPIRAL_PARTICLE;
+
+typedef struct SPLASH_EMITTER
+{
+    OBJECT object;
+    uint16 timer, interval, child_template;
+    RESOURCE *res;
+} SPLASH_EMITTER;
+
+extern const OBJECT_TYPE grp_particle_type, spark_particle_type;
+extern const OBJECT_TYPE spiral_emitter_type, spiral_particle_type, splash_emitter_type;
 extern const OBJECT_TYPE effect_particle_type, particle_emitter_type;
 extern const OBJECT_HANDLER effect_particle_handler;
 
@@ -39,6 +81,9 @@ OBJECT *effect_create_chain(RESOURCE *res, uint32 idx, const MATRIX *matrix, uin
 OBJECT *effect_spawn_at(const sint32 *pos, uint32 kind);
 OBJECT *effect_ground_at(const sint32 *pos, uint16 kind, sint32 duration);
 void effect_flash_at(const sint32 *pos, uint32 color);
+#if USE_NET
+extern const OBJECT_TYPE effect_flash_type;
+#endif
 
 extern const OBJECT_TYPE effect_tumble_type;
 extern const OBJECT_HANDLER effect_ground_handler;

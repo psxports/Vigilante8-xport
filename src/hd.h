@@ -194,8 +194,13 @@ sint32 hd_ui_draw(HD_UI *ui, VID_TEXTURE *vram, float offset_x, float offset_y, 
 sint32 hd_shaders_initialize(void);
 sint32 hd_game_begin(uint32 split, const DISPENV *display, sint32 active);
 sint32 hd_game_mode(sint32 active);
+MATRIXF hd_matrix_float(const MATRIX *source);
+#if USE_NET
+sint32 hd_object_screen(const OBJECT *object, const MATRIXF *camera, float fraction, float projection, float width, float height, float *x, float *y);
+#endif
 void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 logical_height);
 void hd_game_indicator(MODEL *model, const MATRIX *matrix);
+sint32 hd_game_target(const OBJECT *target, MODEL *model, uint32 scale);
 void hd_game_reset_camera(const OBJECT *camera);
 void hd_game_ui(const uint32 *first, const uint32 *end);
 void hd_game_ui_end(void);

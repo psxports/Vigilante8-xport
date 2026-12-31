@@ -12,6 +12,7 @@
 #include "game.h"
 #include "hud.h"
 #include "object.h"
+#include "online_game.h"
 #include "psx_gpu.h"
 #include "resource.h"
 #include "road.h"
@@ -1271,6 +1272,10 @@ sint32 hd_object_capture(OBJECT *object, uint64 tick, sint32 reset)
     object->hd_previous_extent = reset ? (float)object->extent : object->hd_current_extent;
     object->hd_current_extent = (float)object->extent;
     hd_transform_capture(&object->hd_transform, &object->matrix, reset);
+#if USE_NET
+    if (!reset && online_game_active() && object->net_id)
+        online_game_smooth(object, object->hd_transform.current.source.t);
+#endif
     object->hd_capture_tick = tick;
     return 1;
 }
@@ -1462,7 +1467,11 @@ static sint32 hd_camera_pose(const OBJECT *object, float fraction, MATRIXF *pose
     {
         const FOLLOW_CAMERA *camera = (const FOLLOW_CAMERA *)object;
         MATRIXF target;
-        if (!hd_object_world_matrix(camera->owner, fraction, &target))
+#if USE_NET
+        if (online_game_active() && camera->owner.object == NULL)
+            return 1;
+#endif
+        if (!hd_object_world_matrix(camera->owner.object, fraction, &target))
             return 0;
         float x = target.t[0] - pose->t[0], y = target.t[1] - pose->t[1], z = target.t[2] - pose->t[2];
         float horizontal = hypotf(x, z);
@@ -2144,7 +2153,7 @@ static void hd_ui_batch(HD_UI *ui, uint32 first, uint32 count, uint32 mode, uint
     }
 }
 
-sint32 hd_ui_append(HD_UI *ui, const GpuDrawPrimitive *primitive)
+static sint32 hd_ui_append_at(HD_UI *ui, const GpuDrawPrimitive *primitive, float origin_x, float origin_y)
 {
     static const uint32 quad[6] = {0, 1, 2, 1, 3, 2};
     uint32 count, mode, stp, index, vertices_limit = 0xFFFFFFFF / sizeof(VID_VERTEX2D);
@@ -2208,8 +2217,8 @@ sint32 hd_ui_append(HD_UI *ui, const GpuDrawPrimitive *primitive)
     {
         uint32 lane = count == 3 ? index : quad[index], color = points[lane].rgb;
         VID_VERTEX2D vertex = {0};
-        vertex.pos[0] = points[lane].x + line_x[lane];
-        vertex.pos[1] = points[lane].y + line_y[lane];
+        vertex.pos[0] = origin_x + points[lane].x + line_x[lane];
+        vertex.pos[1] = origin_y + points[lane].y + line_y[lane];
         vertex.pos[3] = vertex.alpha = 1;
         vertex.uv[0] = (float)points[lane].u;
         vertex.uv[1] = (float)points[lane].v;
@@ -2246,6 +2255,11 @@ sint32 hd_ui_append(HD_UI *ui, const GpuDrawPrimitive *primitive)
     ui->textured |= (primitive->flags & GPU_DRAW_TEXTURE) != 0;
     ui->dirty = 1;
     return 1;
+}
+
+sint32 hd_ui_append(HD_UI *ui, const GpuDrawPrimitive *primitive)
+{
+    return hd_ui_append_at(ui, primitive, 0, 0);
 }
 
 sint32 hd_ui_draw(HD_UI *ui, VID_TEXTURE *vram, float offset_x, float offset_y, float width, float height)
@@ -2414,7 +2428,7 @@ static void hd_terrain_free(HD_TERRAIN *state)
 static uint16 hd_terrain_word(uint32 page, uint32 clut, uint32 u, uint32 v)
 {
     uint32 depth = page >> 7 & 3;
-    uint32 x = (page & 15) * 64, y = ((page >> 4 & 1) * 256 + v) & 511;
+    uint32 x = (page & 15) * 64, y = (gpu_texture_page_y(page) + v) & (GPU_VRAM_HEIGHT - 1u);
     if (depth == 2)
         return VRAM[y * GPU_VRAM_WIDTH + ((x + u) & 1023)];
     uint32 bits = depth == 0 ? 4 : 8;
@@ -3229,8 +3243,6 @@ typedef struct HD_CABLES
     VID_MATERIAL *material;
 } HD_CABLES;
 
-static MATRIXF hd_matrix_float(const MATRIX *source);
-
 static sint32 hd_cable_flipped(const OBJECT *object)
 {
     sint32 angle = object->rot.y;
@@ -3671,6 +3683,9 @@ typedef struct HD_GAME_VIEW
     uint32 player_hidden[2];
     MODEL *indicator;
     MATRIXF indicator_matrix;
+    const OBJECT *target;
+    MODEL *target_model;
+    uint32 target_scale;
     MATRIXF light, color, camera_light;
     TEXTURE background;
     RGBC horizon[2];
@@ -3695,6 +3710,9 @@ static struct
     HD_GAME_VIEW view[2];
     HD_VRAM vram;
     HD_UI *ui;
+#if USE_NET
+    HD_UI *labels;
+#endif
     HD_TERRAIN *terrain;
     HD_ROADS *roads;
     HD_CABLES *cables;
@@ -4031,7 +4049,7 @@ static sint32 hd_background_draw(const HD_GAME_VIEW *view, const MATRIXF *pose, 
     return vid_submit(hd_game.background_geometry, NULL, 0, 6);
 }
 
-static MATRIXF hd_matrix_float(const MATRIX *source)
+MATRIXF hd_matrix_float(const MATRIX *source)
 {
     MATRIXF matrix = {0};
     uint32 row, column;
@@ -4514,6 +4532,9 @@ static void hd_game_free(void)
     vid_mesh_free(hd_game.background_geometry);
     free(hd_game.blended.commands);
     hd_ui_free(hd_game.ui);
+#if USE_NET
+    hd_ui_free(hd_game.labels);
+#endif
     hd_vram_free(&hd_game.vram);
     memset(&hd_game, 0, sizeof(hd_game));
     vid_target_free(hd_shadows.depth);
@@ -4737,6 +4758,7 @@ void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 
         hd_game_flares_reset(index);
     view->camera = camera;
     view->indicator = NULL;
+    view->target = NULL;
     view->projection = projection;
     view->logical_height = logical_height;
     view->light = hd_matrix_float(&lighting.world);
@@ -4753,6 +4775,39 @@ void hd_game_view(uint32 index, const OBJECT *camera, uint32 projection, uint32 
         view->player_hidden[player] = level_objects.player[player] != NULL ? level_objects.player[player]->rigid.object.flags & 2 : 0;
     }
     hd_game.views = index + 1;
+}
+
+sint32 hd_game_target(const OBJECT *target, MODEL *model, uint32 scale)
+{
+    if (!hd_game.active || !hd_game.views || hd_game.views > 2 || !target->hd_transform.valid)
+        return 0;
+    HD_GAME_VIEW *view = &hd_game.view[hd_game.views - 1];
+    view->target = target;
+    view->target_model = model;
+    view->target_scale = scale;
+    return 1;
+}
+
+static sint32 hd_target_matrix(const HD_GAME_VIEW *view, float fraction, MATRIXF *marker)
+{
+    MATRIXF camera, world, point;
+    float scale = view->target_scale / 256.0f;
+    if (scale <= 0 || !hd_object_world_matrix(view->target, fraction, &world) || !hd_camera_view_matrix(view->camera, fraction, &camera))
+        return 0;
+    CompMatrixf(&camera, &world, &point);
+    if (point.t[2] <= 0)
+        return 0;
+    float angle = scale * 3.14159265f;
+    float size = view->target->extent / 1048576.0f;
+    marker->m[0][0] = marker->m[1][1] = cosf(angle) * size;
+    marker->m[1][0] = sinf(angle) * size;
+    marker->m[0][1] = -marker->m[1][0];
+    marker->m[2][2] = 1;
+    for (uint32 axis = 0; axis < 3; ++axis)
+    {
+        marker->t[axis] = point.t[axis] * scale;
+    }
+    return 1;
 }
 
 void hd_game_indicator(MODEL *model, const MATRIX *matrix)
@@ -5040,6 +5095,90 @@ static sint32 hd_shadows_capture(float fraction)
     return 1;
 }
 
+#if USE_NET
+sint32 hd_object_screen(const OBJECT *object, const MATRIXF *camera, float fraction, float projection, float width, float height, float *x, float *y)
+{
+    MATRIXF world, view;
+    float screen_x, screen_y;
+    if (object == NULL || (object->flags & 2) || !hd_object_world_matrix(object, fraction, &world))
+        return 0;
+    world.t[1] -= object->extent;
+    CompMatrixf(camera, &world, &view);
+    if (view.t[2] <= 256 || view.t[2] >= 8388608)
+        return 0;
+    screen_x = width * 0.5f + projection * view.t[0] / view.t[2];
+    screen_y = height * 0.5f + projection * view.t[1] / view.t[2];
+    if (screen_x < 0 || screen_x >= width || screen_y < 0 || screen_y >= height)
+        return 0;
+    *x = screen_x;
+    *y = screen_y;
+    return 1;
+}
+
+static sint32 hd_name_text(HD_UI *ui, const char *name, float origin_x, float origin_y, sint32 width, sint32 height)
+{
+    const FONT *font = main_font;
+    // keep atlas geometry local until the float vertex transform
+    sint32 x = 0, y = 0;
+    uint32 character;
+    GpuDrawPrimitive primitive = {0};
+    primitive.count = 4;
+    primitive.flags = GPU_DRAW_TEXTURE;
+    primitive.page = (font->atlas.page | 32) & 0x9FF;
+    primitive.clut = font->atlas.clut;
+    primitive.clip[2] = width;
+    primitive.clip[3] = height;
+    while ((character = (uint8)*name++) != 0)
+    {
+        uint32 index = character - font->first_character;
+        if (index >= font->glyph_count)
+            return 0;
+        const FONT_GLYPH *glyph = &font->glyphs[index];
+        uint16 uv = font->atlas.uv.uv + (glyph->u | (uint32)glyph->v << 8);
+        sint32 left = x + glyph->bearing, right = left + glyph->width;
+        sint32 bottom = y + font->glyph_height;
+        primitive.vertex[0] = (GpuDrawVertex){left, y, (uint8)uv, uv >> 8, 0x808080};
+        primitive.vertex[1] = (GpuDrawVertex){right, y, (uint8)uv + glyph->width, uv >> 8, 0x808080};
+        primitive.vertex[2] = (GpuDrawVertex){left, bottom, (uint8)uv, (uv >> 8) + font->glyph_height, 0x808080};
+        primitive.vertex[3] = (GpuDrawVertex){right, bottom, (uint8)uv + glyph->width, (uv >> 8) + font->glyph_height, 0x808080};
+        if (!hd_ui_append_at(ui, &primitive, origin_x, origin_y))
+            return 0;
+        x += glyph->advance;
+    }
+    return 1;
+}
+
+static sint32 hd_game_nameplates(float fraction, sint32 width, sint32 height)
+{
+    MATRIXF camera;
+    HD_GAME_VIEW *view = &hd_game.view[0];
+    float logical_width = width * (240.0f / height);
+    uint32 slot;
+    if (!online_game_active() || online_game_overlay())
+        return 1;
+    if (hd_game.labels == NULL)
+        hd_game.labels = hd_ui_create();
+    if (hd_game.labels == NULL || !hd_camera_view_matrix(view->camera, fraction, &camera))
+        return 0;
+    hd_ui_clear(hd_game.labels);
+    for (slot = 0; slot < NET_SESSION_CAPACITY; ++slot)
+    {
+        VEHICLE *actor = online_game_actor(slot);
+        const char *name = online_game_nameplate(slot);
+        float x, y;
+        if (!name || !actor || !hd_object_screen(&actor->rigid.object, &camera, fraction, view->projection, logical_width, 240, &x, &y))
+            continue;
+        float half_width = font_word_width(main_font, name) * 0.5f;
+        if (x >= half_width && x + half_width <= logical_width && y >= main_font->glyph_height)
+        {
+            if (!hd_name_text(hd_game.labels, name, x - half_width, y - main_font->glyph_height, (sint32)ceilf(logical_width), 240))
+                return 0;
+        }
+    }
+    return hd_ui_draw(hd_game.labels, hd_game.vram.image, 0, 0, logical_width, 240);
+}
+#endif
+
 sint32 hd_game_present(float fraction)
 {
     sint32 width, height, result;
@@ -5210,16 +5349,30 @@ sint32 hd_game_present(float fraction)
             return 0;
         }
         HD_GAME_VIEW *view = &hd_game.view[index];
-        if (view->indicator != NULL)
+        for (uint32 overlay = 0; overlay < 2; ++overlay)
         {
             HD_MODEL_DRAW draw = {0};
             HD_MODEL_RENDER render = {0};
-            draw.view = view->indicator_matrix;
-            MulMatrix0f(&view->camera_light, &view->indicator_matrix, &draw.light);
+            MODEL *model = overlay ? view->target_model : view->indicator;
+            if (overlay)
+            {
+                if (!view->target || !hd_target_matrix(view, fraction, &draw.view))
+                    continue;
+            }
+            else
+            {
+                if (!model)
+                    continue;
+                draw.view = view->indicator_matrix;
+            }
+            MulMatrix0f(&view->camera_light, &draw.view, &draw.light);
             draw.color = view->color;
             draw.ambient = (VEC3F){0.25f, 0.25f, 0.25f};
             draw.focal_y = 2.0f * view->projection / view->logical_height;
             draw.focal_x = draw.focal_y * view->viewport.h / view->viewport.w;
+            draw.viewport_width = (float)view->viewport.w;
+            draw.viewport_height = (float)view->viewport.h;
+            draw.logical_height = (float)view->logical_height;
             draw.near_z = 256;
             draw.far_z = 8388608;
             draw.fraction = fraction;
@@ -5227,7 +5380,7 @@ sint32 hd_game_present(float fraction)
             render.textured = hd_game.textured;
             render.vram = hd_game.vram.image;
             render.depth_test = render.depth_write = render.cull = 1;
-            if (!vid_clear_depth() || !hd_model_prepare(view->indicator) || !hd_model_render(view->indicator, &draw, &render, 0, view->indicator->hd->mesh->count))
+            if (!vid_clear_depth() || !hd_model_prepare(model) || !hd_model_render(model, &draw, &render, 0, model->hd->mesh->count))
             {
                 vid_cancel();
                 hd_game_flares_reset(0);
@@ -5237,6 +5390,13 @@ sint32 hd_game_present(float fraction)
         }
     }
     vid_viewport((VID_RECT){0, 0, width, height});
+#if USE_NET
+    if (!hd_game_nameplates(fraction, width, height))
+    {
+        vid_cancel();
+        return 0;
+    }
+#endif
     {
         float logical_width = height > 0 ? width * (240.0f / height) : 320;
         if (!hd_ui_draw(hd_game.ui, hd_game.vram.image, (logical_width - 320) * 0.5f, 0, logical_width, 240))

@@ -3,6 +3,16 @@
 
 #include "xport.h"
 
+#if USE_NET
+typedef struct TEXT_EDIT
+{
+    char *text;
+    uint32 length, capacity, serial;
+} TEXT_EDIT;
+
+uint32 text_edit_apply(TEXT_EDIT *edit);
+#endif
+
 typedef struct VEHICLE VEHICLE;
 
 typedef enum RESULT_TEXT_ID

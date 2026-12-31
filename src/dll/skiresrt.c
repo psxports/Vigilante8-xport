@@ -14,7 +14,7 @@ static void ski_controller_release(OBJECT *object)
     object_list_clear(&state->supports);
 }
 
-static const OBJECT_TYPE ski_controller_type = {sizeof(SKI_CONTROLLER), ski_controller_release};
+const OBJECT_TYPE ski_controller_type = {sizeof(SKI_CONTROLLER), ski_controller_release};
 
 static OBJECT *ski_controller_create(RESOURCE *res, uint32 idx)
 {
@@ -408,13 +408,7 @@ const OBJECT_LIST *ski_cable_supports(void)
 const OBJECT_FACTORY skiresrt_liftpole_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER skiresrt_liftpole_1_handler = {ski_support_callback};
 
-typedef struct SKI_GONDOLA
-{
-    OBJECT object;
-    OBJECT_REF passenger;
-} SKI_GONDOLA;
-
-static const OBJECT_TYPE ski_gondola_type = {sizeof(SKI_GONDOLA), NULL};
+const OBJECT_TYPE ski_gondola_type = {sizeof(SKI_GONDOLA), NULL};
 
 static sint32 ski_rider_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -447,7 +441,7 @@ static sint32 ski_rider_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT
                 if (fresh_phase <= 0xE000)
                 {
                     uint32 identity = object->id;
-                    const PAD_INPUT *pad = &pad_input[(uintptr)~identity];
+                    const PAD_INPUT *pad = input_player(~identity);
                     if ((pad->buttons & 0x1000000) == 0 || fresh_phase <= 0x1000 || (sint16)phase < -0x6FFF)
                         return 0;
                 }
@@ -472,7 +466,7 @@ static sint32 ski_rider_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT
     return 0;
 }
 
-static const OBJECT_HANDLER ski_rider_handler = {ski_rider_callback};
+const OBJECT_HANDLER ski_rider_handler = {ski_rider_callback};
 
 static sint32 ski_gondola_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -601,18 +595,10 @@ const OBJECT_HANDLER skiresrt_gondola_1_handler = {ski_gondola_callback};
 const OBJECT_FACTORY skiresrt_liftstation_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER skiresrt_liftstation_1_handler = {ski_station_callback};
 
-typedef struct SKI_BALL
-{
-    OBJECT object;
-    VECTOR3 vel;
-    SVECTOR spin;
-    uint16 spin_scale;
-} SKI_BALL;
-
 static const VECTOR3 ski_damage_point = {
     .v = {0, 0, 0}
 };
-static const OBJECT_TYPE ski_ball_type = {sizeof(SKI_BALL), NULL};
+const OBJECT_TYPE ski_ball_type = {sizeof(SKI_BALL), NULL};
 
 static sint32 ski_ball_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -703,7 +689,7 @@ static sint32 ski_ball_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT 
     return 0;
 }
 
-static const OBJECT_HANDLER ski_ball_handler = {ski_ball_callback};
+const OBJECT_HANDLER ski_ball_handler = {ski_ball_callback};
 
 static sint32 ski_ball_src_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

@@ -475,7 +475,7 @@ static sint32 weapon_booster_callback(OBJECT *object, uint32 mode, const OBJECT_
     return 0;
 }
 
-static const OBJECT_HANDLER weapon_booster_handler = {weapon_booster_callback};
+const OBJECT_HANDLER weapon_booster_handler = {weapon_booster_callback};
 
 static sint32 weapon_type_2_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

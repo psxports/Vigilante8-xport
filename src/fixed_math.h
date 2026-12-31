@@ -6,6 +6,17 @@
 #include "psx.h"
 #include "xport.h"
 
+typedef struct RANDOM_GENERATOR
+{
+    uint32 state;
+    uint8 feedback;
+} RANDOM_GENERATOR;
+
+#if USE_NET
+RANDOM_GENERATOR random_get_state(void);
+void random_set_state(RANDOM_GENERATOR state);
+#endif
+
 typedef union VECTOR3_UNSIGNED
 {
     struct
@@ -78,6 +89,11 @@ uint32 math_sqrt64_approx(uint64 val);
 void random_seed(uint32 seed);
 uint32 random_next(void);
 uint32 random_next_word(void);
+#if USE_NET
+uint32 random_sound(void);
+#else
+    #define random_sound random_next
+#endif
 uint64 vector_dot(const VECTOR3 *v0, const VECTOR3 *v1);
 sint64 vector_dot_n(const VECTOR3 *vector, const SVECTOR *n);
 MATRIX *matrix_apply_small_rot(MATRIX *output, MATRIX *src, const SVECTOR *rot);

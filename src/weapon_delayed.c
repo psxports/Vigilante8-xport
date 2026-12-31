@@ -26,7 +26,7 @@ static sint32 delayed_trail_callback(OBJECT *object, uint32 mode, const OBJECT_E
     return 0;
 }
 
-static const OBJECT_HANDLER delayed_trail_handler = {delayed_trail_callback};
+const OBJECT_HANDLER delayed_trail_handler = {delayed_trail_callback};
 
 static sint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -196,6 +196,9 @@ static sint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJ
         copy->vel.y = ((random_next() * 3051) >> 15) + 3051;
         copy->vel.z = ((random_next() * 2441) >> 15) - 1220;
         object_ref_set(&copy->owned.owner, child, projectile->owned.owner.object);
+#if USE_NET
+        object_inherit_credit(child, object);
+#endif
         object_activate(child);
     }
     effect_spawn_at(object->pos.v, 12);
@@ -204,7 +207,7 @@ static sint32 delayed_projectile_callback(OBJECT *object, uint32 mode, const OBJ
     return -1;
 }
 
-static const OBJECT_HANDLER delayed_projectile_handler = {delayed_projectile_callback};
+const OBJECT_HANDLER delayed_projectile_handler = {delayed_projectile_callback};
 
 static sint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -249,7 +252,7 @@ static sint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             {
                 voice = audio_find_voice();
                 table = audio_playback.main_bank;
-                audio_start_effect(voice, table, 21);
+                audio_vehicle_effect(owner, voice, table, 21);
             }
             else
             {
@@ -262,6 +265,9 @@ static sint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
                 created->counter = 100;
                 created->handler = &delayed_projectile_handler;
                 object_ref_set(&projectile->owned.owner, created, &owner->rigid.object);
+#if USE_NET
+                object_inherit_credit(created, &owner->rigid.object);
+#endif
                 object_ref_set(&projectile->target, created, &owner->rigid.object);
                 projectile->timer[1] = 30;
                 object_enable_updates(created);
@@ -275,7 +281,7 @@ static sint32 weapon_delayed_callback(OBJECT *weapon, uint32 mode, const OBJECT_
                 audio_start_voice_at_point(voice, table, 46, owner->rigid.object.matrix.t);
                 voice = audio_find_voice();
                 table = weapon->res->sound_bank;
-                audio_start_effect(voice, table, 0);
+                audio_vehicle_effect(owner, voice, table, 0);
                 ammo = weapon->counter;
                 game_flow.special_effect_count += 1;
                 weapon->counter = ammo - 1;

@@ -10,6 +10,9 @@
 #include "xport.h"
 #include "asset_stream.h"
 #include "hd.h"
+#include "online_game.h"
+#include "online_world.h"
+#include "online_ui.h"
 
 GAME_CLOCK game_clock = {0, 0, 0, 1, 0};
 
@@ -44,7 +47,16 @@ void match_restore_settings(const MATCH_SETTINGS *src)
     memcpy(match_state.opponent_flags, src->opponent_flags, sizeof(src->opponent_flags));
 }
 
-GAME_OPTIONS game_options = {1, 0, 0};
+GAME_OPTIONS game_options = {1, 0, 0, {0}};
+
+uint32 game_difficulty(void)
+{
+#if USE_NET
+    if (online_game_active())
+        return 1;
+#endif
+    return game_options.difficulty;
+}
 
 void options_apply_video(void)
 {
@@ -195,14 +207,31 @@ static uint32 game_require_data(void)
     return 1;
 }
 
-static void game_tick(uint32 elapsed, uint32 *view0, uint32 *view1, uint32 *flags0, uint32 *flags1)
+void game_step(uint32 elapsed)
 {
-    input_poll();
     game_clock.sim_tick += 1;
     game_clock.anim_tick = (uint16)game_clock.sim_tick;
     object_run_updates(elapsed);
     object_run_scheduled(game_clock.sim_tick);
     col_update();
+}
+
+static void game_tick(uint32 elapsed, uint32 *view0, uint32 *view1, uint32 *flags0, uint32 *flags1)
+{
+    input_poll();
+#if USE_NET
+    if (online_game_active())
+    {
+        scene_flash_color = 0;
+        elapsed = 1;
+        if (!online_game_sync())
+            return;
+        online_game_members();
+        online_game_tick();
+        ++game_clock.frame_count;
+    }
+#endif
+    game_step(elapsed);
     if ((pad_input[0].buttons & 0x800000) != 0)
         *view0 = 3 - *view0;
     if (level_objects.player[PLAYER_SLOT_1] != NULL && (pad_input[1].buttons & 0x800000) != 0)
@@ -211,6 +240,10 @@ static void game_tick(uint32 elapsed, uint32 *view0, uint32 *view1, uint32 *flag
     *flags1 |= input_buttons.pad[1];
     if (elapsed != 0)
         object_animate_list((uint16)game_clock.sim_tick);
+#if USE_NET
+    if (online_game_active())
+        online_game_complete();
+#endif
 }
 
 static sint32 game_capture_frame(uint64 tick, sint32 reset, FOLLOW_CAMERA *camera0, FOLLOW_CAMERA *camera1)
@@ -222,14 +255,26 @@ static sint32 game_present_clock(const HD_CLOCK *clock, sint32 loading)
 {
     uint64 field;
     float fraction;
+    sint32 presented;
     if (loading)
         return hd_loading_present();
     if (!hd_game_active())
+        presented = gpu_present();
+    else
     {
-        return gpu_present();
+        fraction = xport_frame_fract(&field);
+        presented = hd_game_present(hd_clock_phase(clock, field, fraction));
     }
-    fraction = xport_frame_fract(&field);
-    return hd_game_present(hd_clock_phase(clock, field, fraction));
+#if USE_NET && defined(_WIN32)
+    /* the window can minimize between the size check and any render pass */
+    if (!presented && online_game_active())
+    {
+        sint32 width, height;
+        vid_resize(&width, &height);
+        return width <= 0 || height <= 0;
+    }
+#endif
+    return presented;
 }
 
 static void game_loading_wait(void)
@@ -358,6 +403,10 @@ restart:
         if (idx < 2 || (sint8)match_state.opponent_flags[idx - 2] != 0)
             mask |= 1u << (((sint8)match_state.cars[idx]) & 31u);
     }
+#if USE_NET
+    if (online_game_active())
+        mask = online_game_resources();
+#endif
     level_prepare_res(mask);
     audio_playback.main_bank = audio_load_bank("Sounds\\Main.SND");
     uint32 main_font_bytes = 0;
@@ -397,6 +446,10 @@ restart:
         value2 = 0;
     }
     loading = 1;
+#if USE_NET
+    if (online_game_active())
+        online_world_begin();
+#endif
     level_enter(filename, string, value2);
     campaign_release();
     game_clock.sim_tick = 0;
@@ -408,6 +461,30 @@ restart:
     vehicle1 = level_objects.player[PLAYER_SLOT_1];
     camera1 = 0;
     camera0 = level_objects.player[PLAYER_SLOT_0]->camera;
+#if USE_NET
+    if (online_game_active())
+    {
+        game_clock.frame_count = 0;
+        sint32 acknowledged = online_game_loaded();
+        if (!acknowledged)
+            goto quit;
+        // bound the wait even when a peer keeps polling without finishing its load
+        uint64 load_start = xport_frame();
+        for (;;)
+        {
+            sint32 prepared = online_game_prepared();
+            if (prepared > 0)
+                break;
+            if (prepared < 0 || xport_frame() - load_start >= FIELD_RATE * 90)
+                goto quit;
+            input_poll();
+            if (input_buttons.pad[0] & 0x00100000)
+                goto quit;
+            if (!hd_loading_present())
+                XASSERT(0);
+        }
+    }
+#endif
     if (vehicle1 != 0)
         camera1 = vehicle1->camera;
     clear_rect.x = 0;
@@ -417,7 +494,10 @@ restart:
     ClearImage(&clear_rect, 0, 0, 0);
     game_clock.vblank_tick = 1;
     match_result.ticks = 0;
-    game_clock.frame_count = 0;
+#if USE_NET
+    if (!online_game_active())
+#endif
+        game_clock.frame_count = 0;
     hd_clock_reset(&render_clock, xport_frame(), 1);
     active = xport_hd != 0;
     if (!game_capture_frame(++snapshot_tick, 1, camera0, camera1))
@@ -427,6 +507,11 @@ restart:
     }
 next_frame:
     xport_poll();
+#if USE_NET
+    online_ui_poll();
+    if (online_game_active() && !online_world_ok())
+        goto quit;
+#endif
     if (active != (xport_hd != 0))
     {
         active = xport_hd != 0;
@@ -467,7 +552,10 @@ next_frame:
         ticks = (ticks > 2 ? 2 : ticks) * 2;
     }
     gpu_frame_begin();
-    game_clock.frame_count += 1;
+#if USE_NET
+    if (!online_game_active())
+#endif
+        game_clock.frame_count += 1;
     flags0 = 0;
     accumulated_flags = 0;
     for (i = 0; i < ticks; ++i)
@@ -483,7 +571,7 @@ next_frame:
             hd_clock_step(&render_clock);
     }
     vehicle0 = level_objects.player[PLAYER_SLOT_0];
-    a = vehicle0->rigid.object.counter;
+    a = vehicle0 != NULL ? vehicle0->rigid.object.counter : 0;
     video_state.scene_buffer_idx = 1 - video_state.scene_buffer_idx;
     mode_changed = hd_game_begin(video_state.split_layout, &video_state.disp_env[video_state.scene_buffer_idx], active);
     if (mode_changed < 0)
@@ -491,6 +579,10 @@ next_frame:
         gpu_frame_end();
         goto quit;
     }
+#if USE_NET
+    if (online_game_active() && a && (view0 == 0 || view0 > 2))
+        view0 = 1;
+#endif
     if (a == 0)
         view0 = 0;
     else if (view0 == 2 && (vehicle0->rigid.object.flags & 0x1000000) != 0)
@@ -595,7 +687,11 @@ next_frame:
     else
     {
         val = ((sint8)match_state.mode);
-        if ((sint32)val < 3 || (vehicle0 = level_objects.player[PLAYER_SLOT_0], vehicle0->rigid.object.counter != 0))
+        if (
+#if USE_NET
+            online_game_active() ||
+#endif
+            (sint32)val < 3 || (vehicle0 = level_objects.player[PLAYER_SLOT_0], vehicle0->rigid.object.counter != 0))
         {
             other = level_objects.player[PLAYER_SLOT_1];
             sel = level_objects.player[PLAYER_SLOT_0];
@@ -613,7 +709,16 @@ next_frame:
             if ((val & 0x1000000) == 0)
                 other->rigid.object.flags = val & ~2;
         }
-        if (sel_view == 2)
+#if USE_NET
+        if (online_game_active() && (sel == NULL || sel->rigid.object.counter == 0))
+            sel_view = sel != NULL ? 1 : 0;
+#endif
+        if (sel == NULL)
+        {
+            target = &camera0->object;
+            height = (sint16)camera0->mode;
+        }
+        else if (sel_view == 2)
         {
             target = sel->nodes[VEHICLE_NODE_WEAPON_MOUNT];
             sel->rigid.object.flags |= 2;
@@ -639,7 +744,17 @@ next_frame:
         scene_link_flash(ordering);
         if (sel_view != 0)
             hud_draw(sel, 2 - sel_view, ordering);
-        hud_draw_target_markers(sel, &camera_view.view, ordering);
+#if USE_NET
+        if (!online_game_active() || !online_game_overlay())
+#endif
+        {
+            if (sel != NULL)
+                hud_draw_target_markers(sel, &camera_view.view, ordering);
+        }
+#if USE_NET
+        if (online_game_active())
+            online_game_draw(ordering);
+#endif
         if (input_replay.mode != 0)
         {
             if ((game_clock.sim_tick & 0x3F) < 0x28)
@@ -651,7 +766,13 @@ next_frame:
             }
         }
         else
-            hud_message_draw(&hud_messages[0], main_font, ordering, ticks);
+            hud_message_draw(&hud_messages[0],
+                             main_font,
+#if USE_NET
+                             online_game_active() && online_game_overlay() ? NULL :
+#endif
+                                                                              ordering,
+                             ticks);
         if (overlay != 0)
             font_overlay_attach(overlay, ordering);
         else if (match_result.ticks != 0 && hud_messages[0].lifetime == 0)
@@ -689,6 +810,10 @@ next_frame:
         XASSERT(0);
         goto quit;
     }
+#if USE_NET
+    if (online_game_active() && online_game_return_requested())
+        goto cleanup;
+#endif
     if (overlay != 0)
     {
         val = match_result.ticks + ticks;
@@ -725,6 +850,10 @@ next_frame:
             quit_countdown = 120;
         goto next_frame;
     }
+#if USE_NET
+    if (online_game_active())
+        goto next_frame;
+#endif
     if ((val & 0x8000000) == 0)
         goto next_frame;
     if (input_replay.mode != 0 || pause_menu_run(main_font, (flags0 >> 27 ^ 1) & 1) != 0)
@@ -742,13 +871,25 @@ next_frame:
 quit:
     game_flow.phase = 3;
 cleanup:
-    if (loading)
+#if USE_NET
+    if (loading && online_game_active())
     {
+        if (!hd_transition_capture())
+            XASSERT(0);
         hd_loading_end();
         loading = 0;
     }
-    if (!hd_game_transition_source())
-        XASSERT(0);
+    else
+#endif
+    {
+        if (loading)
+        {
+            hd_loading_end();
+            loading = 0;
+        }
+        if (!hd_game_transition_source())
+            XASSERT(0);
+    }
     hd_game_end();
     if (overlay != 0)
         font_overlay_destroy(overlay);
@@ -773,6 +914,10 @@ cleanup:
         object_free_active_tree(&camera1->object);
     level_objects.player[PLAYER_SLOT_1] = NULL;
     level_objects.player[PLAYER_SLOT_0] = NULL;
+#if USE_NET
+    if (online_game_active())
+        online_game_end();
+#endif
     hud_release_assets();
     scene_release_storage();
     game_prepare_media();

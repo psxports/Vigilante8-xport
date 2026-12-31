@@ -131,7 +131,7 @@ static sint32 pickup_falling_callback(OBJECT *base, uint32 mode, const OBJECT_EV
     return 0;
 }
 
-static const OBJECT_HANDLER pickup_falling_handler = {pickup_falling_callback};
+const OBJECT_HANDLER pickup_falling_handler = {pickup_falling_callback};
 
 OBJECT *pickup_spawn_falling(uint32 mask, const sint32 *pos, const sint32 *vel)
 {

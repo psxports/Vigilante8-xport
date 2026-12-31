@@ -15,7 +15,7 @@ static sint32 emitter_shell_callback(OBJECT *object, uint32 mode, const OBJECT_E
     return -1;
 }
 
-static const OBJECT_HANDLER emitter_shell_handler = {emitter_shell_callback};
+const OBJECT_HANDLER emitter_shell_handler = {emitter_shell_callback};
 
 static sint32 emitter_particle_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -111,7 +111,7 @@ static sint32 emitter_particle_callback(OBJECT *object, uint32 mode, const OBJEC
     return -1;
 }
 
-static const OBJECT_HANDLER emitter_particle_handler = {emitter_particle_callback};
+const OBJECT_HANDLER emitter_particle_handler = {emitter_particle_callback};
 
 static sint32 emitter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -157,6 +157,9 @@ static sint32 emitter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
         created->counter = object->counter;
         object_ref_set(&particle->target, created, projectile->target.object);
         object_ref_set(&particle->owned.owner, created, projectile->owned.owner.object);
+#if USE_NET
+        object_inherit_credit(created, object);
+#endif
         object_update_matrix(created);
         object_append_child(object, created);
         object_schedule(created, 120);
@@ -178,7 +181,7 @@ static sint32 emitter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
     return -1;
 }
 
-static const OBJECT_HANDLER emitter_handler = {emitter_callback};
+const OBJECT_HANDLER emitter_handler = {emitter_callback};
 
 static sint32 weapon_emitter_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -216,6 +219,9 @@ static sint32 weapon_emitter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             projectile->vel.y -= 2048;
             tracked = owner->target.object;
             object_ref_set(&projectile->owned.owner, created, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(created, &owner->rigid.object);
+#endif
             object_ref_set(&projectile->target, created, tracked);
             while (node != 0)
             {
@@ -237,7 +243,7 @@ static sint32 weapon_emitter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             voice = audio_find_voice();
             res = weapon->res;
             bank = res->sound_bank;
-            audio_start_effect(voice, bank, 1);
+            audio_vehicle_effect(owner, voice, bank, 1);
             ammo = weapon->counter;
             flags = weapon->flags;
             game_flow.special_effect_count += 1;

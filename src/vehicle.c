@@ -160,9 +160,9 @@ static sint32 vehicle_spawn_callback(OBJECT *base, uint32 mode, const OBJECT_EVE
     return 0;
 }
 
-static const OBJECT_HANDLER vehicle_spawn_handler = {vehicle_spawn_callback};
+const OBJECT_HANDLER vehicle_spawn_handler = {vehicle_spawn_callback};
 
-static const OBJECT_FACTORY variant_factories[12] = {
+const OBJECT_FACTORY variant_factories[12] = {
     {&vehicle_type, vehicle_create_variant_0 },
     {&vehicle_type, vehicle_create_variant_1 },
     {&vehicle_type, vehicle_create_variant_2 },

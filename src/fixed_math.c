@@ -3,15 +3,25 @@
 
 #include "fixed_math.h"
 #include "xport_trace.h"
-
-typedef struct RANDOM_GENERATOR
-{
-    uint32 state;
-    uint8 feedback;
-} RANDOM_GENERATOR;
+#if USE_NET
+    #include "input.h"
+#endif
 
 /* original process defaults; explicit seed calls reset both fields */
 static RANDOM_GENERATOR generator = {0x31415926u, 0u};
+#if USE_NET
+static RANDOM_GENERATOR sound_generator = {0x31415926u, 0u};
+
+RANDOM_GENERATOR random_get_state(void)
+{
+    return generator;
+}
+
+void random_set_state(RANDOM_GENERATOR state)
+{
+    generator = state;
+}
+#endif
 
 static uint32 vector_dot_wrapped(const VECTOR3 *v0, const VECTOR3 *v1);
 static sint32 n_component(sint32 component, uint32 len);
@@ -246,7 +256,27 @@ void random_seed(uint32 seed)
     FUNCTION_MARKER(0x8001714Cu, "SLUS_005.10");
     generator.state = seed;
     generator.feedback = 0;
+#if USE_NET
+    sound_generator = generator;
+#endif
 }
+
+#if USE_NET
+uint32 random_sound(void)
+{
+    uint32 value;
+    RANDOM_GENERATOR saved;
+    if (!input_players_active())
+        return random_next();
+    // sound allocation and listener visibility must not consume gameplay randomness
+    saved = generator;
+    generator = sound_generator;
+    value = random_next();
+    sound_generator = generator;
+    generator = saved;
+    return value;
+}
+#endif
 
 uint32 random_next(void)
 {

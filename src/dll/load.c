@@ -15,6 +15,8 @@
 #include "video.h"
 #include "load.h"
 #include "hd.h"
+#include "../online_game.h"
+#include "../online_ui.h"
 
 static const SVECTOR3 level_load_light_dir = {
     .v = {0, 4096, 0}
@@ -1036,7 +1038,7 @@ static void level_set_object_strength(OBJECT *object, RESOURCE_DATA src)
     attrib = (sint32)src.bytes >= 5 ? level_rec_u32(&cursor) : health;
     if (object->kind == 5 && object->id >= 0)
     {
-        factor = ((sint8)game_options.difficulty) + 2;
+        factor = ((sint8)game_difficulty()) + 2;
         health = (sint32)(health * factor) / 4;
         attrib = (sint32)(attrib * factor) / 4;
     }
@@ -1171,7 +1173,7 @@ static OBJECT *level_create_object(RESOURCE_DATA src)
     val = strength;
     if (action == HEAD_SOURCE && object->id >= 0)
     {
-        val *= (sint8)game_options.difficulty + 2;
+        val *= (sint8)game_difficulty() + 2;
         if ((sint32)val < 0)
             val += 3;
         val >>= 2;
@@ -1470,7 +1472,7 @@ static void level_load_parameters(const uint8 *src, uint32 bytes)
         *parameters[idx] = level_rec_u16(&cursor);
     }
     val = (uint32)((sint16)game_flow.level_parameters.health_limit) << 1;
-    val = (sint32)val >> (game_options.difficulty & 31u);
+    val = (sint32)val >> (game_difficulty() & 31u);
     game_flow.level_parameters.health_limit = val;
     scene_init(mode);
     scene_allocate_storage(object_count, idx_count);
@@ -1772,6 +1774,9 @@ static void level_loading_progress(TILE *progress)
         XASSERT(0 && "Loading progress capture failed");
     gpu_frame_end();
     xport_poll();
+#if USE_NET
+    online_ui_poll();
+#endif
     /* loading is synchronous; presenting every chunk adds an artificial vsync wait */
     gpu_frame_begin();
 }
@@ -2103,6 +2108,16 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
     }
     object_list_release(&level_objects.lights);
     build_road_surfaces();
+#if USE_NET
+    if (online_game_active())
+    {
+        sint32 spawned = online_game_spawn();
+        XASSERT(spawned);
+        // use the match-seeded audio stream without advancing simulation randomness
+        audio_play_music((random_sound() * audio_playback.music_track_count) >> 15);
+        goto players_done;
+    }
+#endif
     if ((sint8)match_state.mode == 0)
     {
         const CAMPAIGN_STAGE *stage;
@@ -2143,7 +2158,7 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
                 if (object != 0)
                 {
                     object->rigid.object.state = 4;
-                    difficulty = (sint8)game_options.difficulty;
+                    difficulty = (sint8)game_difficulty();
                     ++count;
                     object->rigid.object.id = count;
                     if (difficulty == 0)
@@ -2175,7 +2190,7 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
     level_objects.player[PLAYER_SLOT_0]->camera = follow_camera_create(&level_objects.player[PLAYER_SLOT_0]->rigid.object, 256);
     object_enable_updates(&level_objects.player[PLAYER_SLOT_0]->camera->object);
     follow_camera_place(level_objects.player[PLAYER_SLOT_0]->camera);
-    difficulty = (sint8)game_options.difficulty;
+    difficulty = (sint8)game_difficulty();
     if (difficulty < 2)
     {
         val = level_objects.player[PLAYER_SLOT_0]->rigid.object.counter;
@@ -2199,12 +2214,15 @@ void level_load(const char *filename, const uint8 *text, uint32 flags)
         val = audio_find_voice();
         level_objects.player[PLAYER_SLOT_1]->rigid.object.voice = val;
         audio_start_voice(val, res_library[17]->sound_bank, 0, 0, val << 24);
-        if ((sint8)game_options.difficulty < 2)
+        if ((sint8)game_difficulty() < 2)
         {
             vehicle1 = level_objects.player[PLAYER_SLOT_1];
             vehicle_set_health(vehicle1, vehicle1->rigid.object.counter << 1);
         }
     }
+#if USE_NET
+players_done:
+#endif
     if (res != NULL)
         free(res);
     match_result.event_count = 0;

@@ -45,8 +45,24 @@ typedef struct LEVEL_AREA
     uint16 code;
     sint16 id;
     PSX_RECT rect;
+#if USE_NET
+    struct LEVEL_AREA *net_next;
+    uint32 net_source;
+#endif
 } LEVEL_AREA;
 
+#if USE_NET
+typedef struct LEVEL_AREA_VIEW
+{
+    LEVEL_AREA *head, *tail;
+    uint32 count;
+} LEVEL_AREA_VIEW;
+
+LEVEL_AREA_VIEW level_area_view(void);
+LEVEL_AREA *level_area_source(uint32 source);
+#endif
+
+void level_area_remove(LEVEL_AREA *area);
 void level_areas_reset(void);
 void level_areas_release(void);
 void level_area_load(const uint8 *src, uint32 bytes);

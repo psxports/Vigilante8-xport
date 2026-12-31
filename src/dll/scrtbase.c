@@ -232,15 +232,9 @@ const OBJECT_HANDLER scrtbase_fence_left_handler = {secret_fence_callback};
 const OBJECT_FACTORY scrtbase_catwalk_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER scrtbase_catwalk_1_handler = {secret_catwalk_callback};
 
-typedef struct SECRET_TURRET
-{
-    OBJECT object;
-    OBJECT_REF target;
-} SECRET_TURRET;
-
-static const OBJECT_TYPE secret_turret_type = {sizeof(SECRET_TURRET), NULL};
+const OBJECT_TYPE secret_turret_type = {sizeof(SECRET_TURRET), NULL};
 static sint32 secret_turret_bolt_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER secret_turret_bolt_handler = {secret_turret_bolt_callback};
+const OBJECT_HANDLER secret_turret_bolt_handler = {secret_turret_bolt_callback};
 
 static sint32 secret_turret_bolt_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -416,39 +410,15 @@ static sint32 secret_turret_callback(OBJECT *object, uint32 mode, const OBJECT_E
 const OBJECT_FACTORY scrtbase_turret_1_factory = {&secret_turret_type, NULL};
 const OBJECT_HANDLER scrtbase_turret_1_handler = {secret_turret_callback};
 
-typedef struct SECRET_GROUND_WAVE
-{
-    OBJECT object;
-    uint32 counter;
-    uint16 cur[32][32];
-    sint16 prev[32][32];
-    uint8 radius[32][32];
-} SECRET_GROUND_WAVE;
-
-typedef struct SECRET_ROCKET_SMOKE
-{
-    OBJECT object;
-    VECTOR3 vel;
-    uint16 spin;
-} SECRET_ROCKET_SMOKE;
-
-typedef struct SECRET_HOMING_ROCKET
-{
-    OBJECT object;
-    OBJECT_REF target;
-    VECTOR3 vel;
-    uint16 timer;
-} SECRET_HOMING_ROCKET;
-
-static const OBJECT_TYPE secret_ground_wave_type = {sizeof(SECRET_GROUND_WAVE), NULL};
-static const OBJECT_TYPE secret_rocket_smoke_type = {sizeof(SECRET_ROCKET_SMOKE), NULL};
-static const OBJECT_TYPE secret_homing_rocket_type = {sizeof(SECRET_HOMING_ROCKET), NULL};
+const OBJECT_TYPE secret_ground_wave_type = {sizeof(SECRET_GROUND_WAVE), NULL};
+const OBJECT_TYPE secret_rocket_smoke_type = {sizeof(SECRET_ROCKET_SMOKE), NULL};
+const OBJECT_TYPE secret_homing_rocket_type = {sizeof(SECRET_HOMING_ROCKET), NULL};
 static sint32 secret_ground_wave_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 static sint32 secret_rocket_smoke_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 static sint32 secret_homing_rocket_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER secret_ground_wave_handler = {secret_ground_wave_callback};
-static const OBJECT_HANDLER secret_rocket_smoke_handler = {secret_rocket_smoke_callback};
-static const OBJECT_HANDLER secret_homing_rocket_handler = {secret_homing_rocket_callback};
+const OBJECT_HANDLER secret_ground_wave_handler = {secret_ground_wave_callback};
+const OBJECT_HANDLER secret_rocket_smoke_handler = {secret_rocket_smoke_callback};
+const OBJECT_HANDLER secret_homing_rocket_handler = {secret_homing_rocket_callback};
 
 static sint32 secret_limit(sint32 val, sint32 limit)
 {
@@ -776,13 +746,7 @@ static OBJECT *secret_rocket_create(OBJECT *object, VEHICLE *target)
     return child;
 }
 
-typedef struct SECRET_MISSILE_SILO
-{
-    OBJECT object;
-    OBJECT *door;
-} SECRET_MISSILE_SILO;
-
-static const OBJECT_TYPE secret_missile_silo_type = {sizeof(SECRET_MISSILE_SILO), NULL};
+const OBJECT_TYPE secret_missile_silo_type = {sizeof(SECRET_MISSILE_SILO), NULL};
 
 static uint16 secret_anim_time(const OBJECT *object)
 {
@@ -913,7 +877,7 @@ const OBJECT_HANDLER scrtbase_m_silo_handler = {secret_missile_silo_callback};
 const OBJECT_FACTORY scrtbase_hq_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER scrtbase_hq_1_handler = {secret_headquarters_callback};
 
-static const OBJECT_TYPE secret_proto_saucer_type = {sizeof(RIGID_OBJECT), NULL};
+const OBJECT_TYPE secret_proto_saucer_type = {sizeof(RIGID_OBJECT), NULL};
 static const uint32 secret_proto_pickup_masks[4] = {0x40000000, 0x3F000000, 0x780000, 0x780000};
 
 static sint32 secret_proto_saucer_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
@@ -1039,13 +1003,7 @@ static sint32 secret_proto_saucer_callback(OBJECT *object, uint32 mode, const OB
 const OBJECT_FACTORY scrtbase_proto_saucer_factory = {&secret_proto_saucer_type, NULL};
 const OBJECT_HANDLER scrtbase_proto_saucer_handler = {secret_proto_saucer_callback};
 
-typedef struct SECRET_AURORA
-{
-    RIGID_OBJECT rigid;
-    sint32 speed;
-} SECRET_AURORA;
-
-static const OBJECT_TYPE secret_aurora_type = {sizeof(SECRET_AURORA), NULL};
+const OBJECT_TYPE secret_aurora_type = {sizeof(SECRET_AURORA), NULL};
 
 static sint32 secret_aurora_turn_vel(OBJECT *object)
 {
@@ -1206,7 +1164,7 @@ static sint32 secret_aurora_callback(OBJECT *object, uint32 mode, const OBJECT_E
                 return 0;
             if (event->contact->object0 != object)
             {
-                vehicle_start_damage_smoke(vehicle);
+                vehicle_start_damage_smoke(vehicle, NULL);
                 return 0;
             }
             col_reverse_contact(object, event->contact, &contact);

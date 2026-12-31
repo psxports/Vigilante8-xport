@@ -53,7 +53,12 @@ static sint32 weapon_trail_7_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             {
                 weapon->flags |= 0x20000;
                 voice = audio_find_voice();
-                audio_start_effect(voice, weapon->res->sound_bank, 1);
+#if USE_NET
+                if (input_players_active())
+                    audio_start_voice_at_point(voice, weapon->res->sound_bank, 1, object_world_matrix(weapon)->t);
+                else
+#endif
+                    audio_start_effect(voice, weapon->res->sound_bank, 1);
             }
             if (weapon->counter == 0)
                 vehicle_remove_equipped_weapon(weapon);
@@ -148,7 +153,12 @@ static sint32 weapon_trail_12_callback(OBJECT *weapon, uint32 mode, const OBJECT
             {
                 weapon->flags |= 0x20000;
                 voice = audio_find_voice();
-                audio_start_effect(voice, weapon->res->sound_bank, 0);
+#if USE_NET
+                if (input_players_active())
+                    audio_start_voice_at_point(voice, weapon->res->sound_bank, 0, object_world_matrix(weapon)->t);
+                else
+#endif
+                    audio_start_effect(voice, weapon->res->sound_bank, 0);
             }
             if (weapon->counter == 0)
                 vehicle_remove_equipped_weapon(weapon);

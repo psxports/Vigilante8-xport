@@ -2,25 +2,18 @@
 #include <stdlib.h>
 #include "game.h"
 #include "effect.h"
-
-typedef struct CASINO_BLIMP
-{
-    OBJECT object;
-    VECTOR3 vel;
-    OBJECT *dst;
-    NAV_PATH_STATE navigation;
-    const PSX_RECT *bounds;
-    sint16 steering;
-    uint16 timer;
-} CASINO_BLIMP;
+#include "casnocty.h"
+#if USE_NET
+    #include "online_game.h"
+#endif
 
 static void blimp_release_payload(OBJECT *base)
 {
     navigation_release_path(&((CASINO_BLIMP *)base)->navigation);
 }
 
-static const OBJECT_TYPE blimp_type = {sizeof(CASINO_BLIMP), blimp_release_payload};
-static const OBJECT_HANDLER blimp_rider_handler, blimp_smoke_handler;
+const OBJECT_TYPE blimp_type = {sizeof(CASINO_BLIMP), blimp_release_payload};
+const OBJECT_HANDLER blimp_rider_handler, blimp_smoke_handler;
 
 static sint32 blimp_clamp(sint32 val, sint32 low, sint32 high)
 {
@@ -126,7 +119,7 @@ static sint32 blimp_rider_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT
         CASINO_BLIMP *blimp = (CASINO_BLIMP *)object->rigid.object.target.link.object;
         XASSERT(blimp != NULL);
 
-        const PAD_INPUT *pad = &pad_input[(uintptr)~player];
+        const PAD_INPUT *pad = input_player(~player);
         uint32 buttons = pad->buttons;
         if ((flags & 1) != 0)
         {
@@ -196,7 +189,8 @@ static sint32 blimp_rider_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT
             blimp->object.flags |= 0x20;
             object_schedule(&blimp->object, 120);
             vehicle_restore_handler(object);
-            follow_camera_reset(object->camera);
+            if (object->camera != NULL)
+                follow_camera_reset(object->camera);
             object->rigid.object.flags = object->rigid.object.flags & 0xFEFFFFDD | 8;
         }
         if (blimp->object.state == 2 || blimp->object.state < 0)
@@ -232,7 +226,7 @@ static sint32 blimp_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *even
                 {
                     uint32 random = random_next();
                     OBJECT *other = object_list_get_id_first(&object_srcs, ((random * 8) >> 15) - 32);
-                    NAV_PATH_POINT *path;
+                    NAV_PATH path;
                     object->dst = other;
                     path = navigation_find_path(base->matrix.t, other->pos.v);
                     navigation_set_path(&object->navigation, path);
@@ -247,7 +241,7 @@ static sint32 blimp_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *even
                     if ((game_clock.sim_tick - object->object.phase & 255) == 0)
                     {
                         OBJECT *other = object->dst;
-                        NAV_PATH_POINT *path = navigation_find_path(base->matrix.t, other->pos.v);
+                        NAV_PATH path = navigation_find_path(base->matrix.t, other->pos.v);
                         navigation_set_path(&object->navigation, path);
                     }
                     if (object->navigation.status == 0)
@@ -482,6 +476,13 @@ static sint32 blimp_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *even
                             points[1].time = 0;
                             follow_camera_start_path(camera, points);
                             camera->range = 1024000;
+                        }
+#if USE_NET
+                        if (camera != NULL || online_game_active())
+#else
+                        if (camera != NULL)
+#endif
+                        {
                             object->timer = 0;
                             object->object.state = 0;
                         }
@@ -561,21 +562,8 @@ static sint32 blimp_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *even
 
 const OBJECT_FACTORY casnocty_blimp_1_factory = {&blimp_type, NULL};
 const OBJECT_HANDLER casnocty_blimp_1_handler = {blimp_callback};
-static const OBJECT_HANDLER blimp_rider_handler = {blimp_rider_callback};
-static const OBJECT_HANDLER blimp_smoke_handler = {blimp_smoke_callback};
-
-typedef struct CASINO_WATER_ENTRY
-{
-    struct CASINO_WATER_ENTRY *next, *prev;
-    OBJECT_REF target;
-    uint32 deadline;
-} CASINO_WATER_ENTRY;
-
-typedef struct CASINO_WATER
-{
-    OBJECT object;
-    CASINO_WATER_ENTRY *first, *last;
-} CASINO_WATER;
+const OBJECT_HANDLER blimp_rider_handler = {blimp_rider_callback};
+const OBJECT_HANDLER blimp_smoke_handler = {blimp_smoke_callback};
 
 static const VECTOR3 casino_water_damage_point = {
     .v = {0, 0, 0}
@@ -621,7 +609,7 @@ static void casino_water_remove(CASINO_WATER *water, CASINO_WATER_ENTRY *node)
     free(node);
 }
 
-static void casino_water_release(OBJECT *object)
+void casino_water_release(OBJECT *object)
 {
     CASINO_WATER *water = (CASINO_WATER *)object;
     while (water->first != NULL)
@@ -630,7 +618,7 @@ static void casino_water_release(OBJECT *object)
     }
 }
 
-static const OBJECT_TYPE casino_water_type = {sizeof(CASINO_WATER), casino_water_release};
+const OBJECT_TYPE casino_water_type = {sizeof(CASINO_WATER), casino_water_release};
 
 static sint32 casino_water_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -788,16 +776,9 @@ const OBJECT_HANDLER casnocty_water_1_handler = {casino_water_callback};
 const OBJECT_FACTORY casnocty_pelicana_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER casnocty_pelicana_1_handler = {casino_ambient_callback};
 
-typedef struct CASINO_STEAM
-{
-    OBJECT object;
-    uint16 timer, period;
-    uint32 speed, vertical;
-} CASINO_STEAM;
-
-static const OBJECT_TYPE casino_steam_type = {sizeof(CASINO_STEAM), NULL};
+const OBJECT_TYPE casino_steam_type = {sizeof(CASINO_STEAM), NULL};
 static sint32 casino_steam_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER casino_steam_handler = {casino_steam_callback};
+const OBJECT_HANDLER casino_steam_handler = {casino_steam_callback};
 static const VECTOR3 casino_steam_force = {
     .v = {0, -8192, 0}
 };
@@ -810,6 +791,8 @@ static const struct
     {{1, 0}, {{-10240, -262144, -10240}, {10240, 0, 10240}}},
     {0,      0                                             }
 };
+
+const COLLISION_VIEW casino_steam_view = {&casino_steam_shape.box.header, sizeof(casino_steam_shape)};
 
 static sint32 casino_palm_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

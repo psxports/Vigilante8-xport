@@ -1,5 +1,6 @@
 #include <string.h>
 #include "game.h"
+#include "wildwest.h"
 
 static sint32 wildwest_controller_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -120,7 +121,7 @@ static sint32 wildwest_bonfire_callback(OBJECT *object, uint32 mode, const OBJEC
     {
         OBJECT *other = event->contact->object;
         if (other->kind == 2)
-            vehicle_start_damage_smoke((VEHICLE *)other);
+            vehicle_start_damage_smoke((VEHICLE *)other, NULL);
     }
     return object_default_callback(object, mode, event);
 }
@@ -149,17 +150,9 @@ const OBJECT_HANDLER wildwest_bonfire_1_handler = {wildwest_bonfire_callback};
 const OBJECT_FACTORY wildwest_gallow_1_factory = {&object_base_type, NULL};
 const OBJECT_HANDLER wildwest_gallow_1_handler = {wildwest_building_sound_callback};
 
-typedef struct WILDWEST_TRAIN
-{
-    RIGID_OBJECT rigid;
-    ROAD_CURVE *curve;
-    sint32 speed;
-    uint32 forward, phase;
-} WILDWEST_TRAIN;
-
-static const OBJECT_TYPE wildwest_train_type = {sizeof(WILDWEST_TRAIN), NULL};
+const OBJECT_TYPE wildwest_train_type = {sizeof(WILDWEST_TRAIN), NULL};
 static sint32 wildwest_train_smoke_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER wildwest_train_smoke_handler = {wildwest_train_smoke_callback};
+const OBJECT_HANDLER wildwest_train_smoke_handler = {wildwest_train_smoke_callback};
 
 static uint32 wildwest_train_init(OBJECT *object)
 {
@@ -532,27 +525,13 @@ const OBJECT_HANDLER wildwest_m1train_coalcar_1_handler = {wildwest_train_coal_c
 const OBJECT_FACTORY wildwest_m1train_flatbed_1_factory = {&wildwest_train_type, NULL};
 const OBJECT_HANDLER wildwest_m1train_flatbed_1_handler = {wildwest_train_flatbed_callback};
 
-typedef struct WILDWEST_DUST
-{
-    OBJECT object;
-    NAV_PATH_STATE path;
-} WILDWEST_DUST;
-
-typedef struct WILDWEST_TUMBLEWEED
-{
-    OBJECT object;
-    VECTOR3 vel;
-    SVECTOR spin;
-    uint16 spin_scale;
-} WILDWEST_TUMBLEWEED;
-
 static void wildwest_dust_release(OBJECT *object)
 {
     navigation_release_path(&((WILDWEST_DUST *)object)->path);
 }
 
-static const OBJECT_TYPE wildwest_dust_type = {sizeof(WILDWEST_DUST), wildwest_dust_release};
-static const OBJECT_TYPE wildwest_tumbleweed_type = {sizeof(WILDWEST_TUMBLEWEED), NULL};
+const OBJECT_TYPE wildwest_dust_type = {sizeof(WILDWEST_DUST), wildwest_dust_release};
+const OBJECT_TYPE wildwest_tumbleweed_type = {sizeof(WILDWEST_TUMBLEWEED), NULL};
 
 static sint32 wildwest_dust_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

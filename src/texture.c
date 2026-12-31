@@ -13,7 +13,7 @@ uint32 tex_rects(const TEXTURE *tex, PSX_RECT *rect, PSX_RECT *pal)
     if (rect != NULL)
     {
         rect->x = ((result & 15) << 6) + ((uint32)tex->uv.u >> (2 - (result >> 7) & 31));
-        rect->y = (((uint32)tex->page & 16) << 4) + ((uint32)tex->uv.uv >> 8);
+        rect->y = gpu_texture_page_y(tex->page) + ((uint32)tex->uv.uv >> 8);
         rect->w = (uint32)(tex->width >> (2 - depth & 31));
         result = tex->height;
         rect->h = result;
@@ -126,7 +126,7 @@ uint32 tex_release(TEXTURE *desc)
         return 1;
     clut = desc->clut;
     x = (((uint32)desc->page & 15) << 6) + (((uint32)desc->uv.uv & 255) >> (2 - ((uint32)desc->page >> 7) & 31));
-    y = (((uint32)desc->page & 16) << 4) + ((uint32)desc->uv.uv >> 8);
+    y = gpu_texture_page_y(desc->page) + ((uint32)desc->uv.uv >> 8);
     if (clut != 0)
         vram_release_clut(clut);
     desc->ready = 0;

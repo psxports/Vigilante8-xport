@@ -1,22 +1,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "game.h"
+#include "airgrave.h"
+#if USE_NET
+    #include "online_game.h"
+#endif
 
-typedef struct AIRGRAVE_BOMBER
-{
-    RIGID_OBJECT rigid;
-    OBJECT_REF target;
-} AIRGRAVE_BOMBER;
-
-typedef struct AIRGRAVE_BOMB
-{
-    OBJECT object;
-    VECTOR3 vel;
-} AIRGRAVE_BOMB;
-
-static const OBJECT_TYPE bomber_type = {sizeof(AIRGRAVE_BOMBER), NULL};
-static const OBJECT_TYPE bomb_type = {sizeof(AIRGRAVE_BOMB), NULL};
-static const OBJECT_HANDLER bomb_handler, smoke_handler, bomber_flight_handler;
+const OBJECT_TYPE bomber_type = {sizeof(AIRGRAVE_BOMBER), NULL};
+const OBJECT_TYPE bomb_type = {sizeof(AIRGRAVE_BOMB), NULL};
+const OBJECT_HANDLER bomb_handler, smoke_handler, bomber_flight_handler;
 
 static sint32 airgrave_smoke_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -206,27 +198,55 @@ static sint32 airgrave_bomber_flight_callback(OBJECT *base, uint32 mode, const O
             object->rigid.object.rot.y ^= 0x800;
             object->rigid.object.pos.y = terrain_height_at(object->rigid.object.pos.x, object->rigid.object.pos.z) - 409600;
         }
-        target = level_objects.player[PLAYER_SLOT_0] != NULL ? &level_objects.player[PLAYER_SLOT_0]->rigid.object : NULL;
-        node = NULL;
-        if (target != NULL)
+#if USE_NET
+        if (online_game_active())
         {
-            node = level_area_at(target->matrix.t[0], target->matrix.t[2]);
-        }
-        if (node == 0 || node->id != 0)
-        {
-            target = level_objects.player[PLAYER_SLOT_1] != NULL ? &level_objects.player[PLAYER_SLOT_1]->rigid.object : NULL;
-            if (target == 0)
+            uint32 slot;
+            target = NULL;
+            for (slot = 0; slot < NET_SESSION_CAPACITY; ++slot)
+            {
+                VEHICLE *actor = online_game_actor(slot);
+                if (actor == NULL || !actor->rigid.object.counter || !(actor->rigid.object.flags & 0x4000))
+                    continue;
+                node = level_area_at(actor->rigid.object.matrix.t[0], actor->rigid.object.matrix.t[2]);
+                if (node != NULL && node->id == 0)
+                {
+                    target = &actor->rigid.object;
+                    break;
+                }
+            }
+            if (target == NULL)
             {
                 object->rigid.object.state = 0;
                 object_schedule(base, 60);
                 return 0;
             }
-            node = level_area_at(target->matrix.t[0], target->matrix.t[2]);
+        }
+        else
+#endif
+        {
+            target = level_objects.player[PLAYER_SLOT_0] != NULL ? &level_objects.player[PLAYER_SLOT_0]->rigid.object : NULL;
+            node = NULL;
+            if (target != NULL)
+            {
+                node = level_area_at(target->matrix.t[0], target->matrix.t[2]);
+            }
             if (node == 0 || node->id != 0)
             {
-                object->rigid.object.state = 0;
-                object_schedule(base, 60);
-                return 0;
+                target = level_objects.player[PLAYER_SLOT_1] != NULL ? &level_objects.player[PLAYER_SLOT_1]->rigid.object : NULL;
+                if (target == 0)
+                {
+                    object->rigid.object.state = 0;
+                    object_schedule(base, 60);
+                    return 0;
+                }
+                node = level_area_at(target->matrix.t[0], target->matrix.t[2]);
+                if (node == 0 || node->id != 0)
+                {
+                    object->rigid.object.state = 0;
+                    object_schedule(base, 60);
+                    return 0;
+                }
             }
         }
         {
@@ -481,9 +501,9 @@ static OBJECT *airgrave_bomber_create(RESOURCE *res, uint32 idx)
 
 const OBJECT_FACTORY airgrave_b17_1_factory = {&bomber_type, airgrave_bomber_create};
 const OBJECT_HANDLER airgrave_b17_1_handler = {airgrave_bomber_callback};
-static const OBJECT_HANDLER bomber_flight_handler = {airgrave_bomber_flight_callback};
-static const OBJECT_HANDLER bomb_handler = {airgrave_bomb_callback};
-static const OBJECT_HANDLER smoke_handler = {airgrave_smoke_callback};
+const OBJECT_HANDLER bomber_flight_handler = {airgrave_bomber_flight_callback};
+const OBJECT_HANDLER bomb_handler = {airgrave_bomb_callback};
+const OBJECT_HANDLER smoke_handler = {airgrave_smoke_callback};
 
 static const VECTOR3 crane_impulse = {
     {0, 65536, 0}
@@ -537,7 +557,15 @@ static sint32 airgrave_crane_callback(OBJECT *object, uint32 mode, const OBJECT_
         }
         if (object->counter != 0 && (object->flags & 0x4000) != 0)
         {
-            VEHICLE *target = level_objects.player[PLAYER_SLOT_0];
+            VEHICLE *target;
+#if USE_NET
+            if (online_game_active())
+                target = online_game_target(object);
+            else
+#endif
+                target = level_objects.player[PLAYER_SLOT_0];
+            if (target == NULL)
+                return 0;
             sint32 angle = ratan2(target->rigid.object.pos.x - object->pos.x, target->rigid.object.pos.z - object->pos.z);
             uint32 child_yaw = (uint16)child->rot.y;
             child->rot.y = child_yaw + ((sint32)((angle - (uint32)((uint16)object->rot.y) - (child_yaw - 2048)) << 20) >> 24);

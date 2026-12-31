@@ -5,9 +5,12 @@
 #include "input.h"
 #include "xport_trace.h"
 #include "game.h"
+#include "online_game.h"
 #include "psx_gpu.h"
 #include "psx.h"
 #include "asset_stream.h"
+#include "online_ui.h"
+#include "online.h"
 
 PAD_BINDINGS input_bindings = {
     {
@@ -36,11 +39,132 @@ INPUT_BUTTONS input_buttons;
 
 PAD_INPUT pad_input[2];
 
+#if USE_NET
+static struct
+{
+    PAD_INPUT controls[NET_SESSION_CAPACITY];
+    uint32 local;
+    sint32 active;
+} player_input;
+
+sint32 input_players_begin(uint32 local)
+{
+    uint32 player;
+    if (local >= NET_SESSION_CAPACITY)
+        return 0;
+    memset(&player_input, 0, sizeof(player_input));
+    player_input.local = local;
+    player_input.active = 1;
+    for (player = 0; player < NET_SESSION_CAPACITY; ++player)
+    {
+        player_input.controls[player].type = 2;
+        player_input.controls[player].axes.packed = 0x80808080;
+        player_input.controls[player].prev_axes.packed = 0x80808080;
+    }
+    return 1;
+}
+
+sint32 input_players_set_local(uint32 local)
+{
+    if (!player_input.active || local >= NET_SESSION_CAPACITY)
+        return 0;
+    player_input.local = local;
+    return 1;
+}
+
+void input_players_end(void)
+{
+    memset(&player_input, 0, sizeof(player_input));
+}
+
+sint32 input_players_active(void)
+{
+    return player_input.active;
+}
+
+PLAYER_COMMAND input_player_sample(void)
+{
+    const PAD_INPUT *pad = &pad_input[0];
+    PLAYER_COMMAND command = {0, 0, 0x80808080, 2};
+    if (pad->type >= 2 && pad->type <= 5)
+    {
+        command.buttons = (uint16)pad->buttons;
+        command.raw_buttons = (uint16)pad->raw_buttons;
+        command.axes = pad->axes.packed;
+        command.type = pad->type;
+    }
+    return command;
+}
+
+sint32 input_players_step(const PLAYER_COMMAND *commands)
+{
+    uint32 player;
+    if (!player_input.active || commands == NULL)
+        return 0;
+    for (player = 0; player < NET_SESSION_CAPACITY; ++player)
+    {
+        if (commands[player].type < 2 || commands[player].type > 5)
+            return 0;
+    }
+    for (player = 0; player < NET_SESSION_CAPACITY; ++player)
+    {
+        const PLAYER_COMMAND *command = &commands[player];
+        PAD_INPUT *controls = &player_input.controls[player];
+        uint32 buttons = command->buttons, raw = command->raw_buttons;
+        uint32 direction = (raw & ~controls->raw_buttons & 0xF000) << 16;
+        controls->type = command->type;
+        controls->buttons = buttons | (buttons & ~controls->buttons) << 16;
+        controls->raw_buttons = raw | (raw & ~controls->raw_buttons) << 16;
+        if (direction)
+        {
+            xport_gte_write_data(30, direction >> 1);
+            controls->dir_history = controls->dir_history << 4 | xport_gte_read_data(31);
+            controls->repeat_ticks = 20;
+        }
+        else if (controls->repeat_ticks)
+        {
+            if (--controls->repeat_ticks == 0)
+                controls->dir_history = 0;
+        }
+        if (command->type >= 3)
+        {
+            controls->prev_axes = controls->axes;
+            controls->axes.packed = command->axes;
+        }
+    }
+    return 1;
+}
+#endif
+
+PAD_INPUT *input_player(uint32 player)
+{
+#if USE_NET
+    if (player_input.active && player < NET_SESSION_CAPACITY)
+        return &player_input.controls[player];
+#endif
+    XASSERT(player < 2);
+    return player < 2 ? &pad_input[player] : NULL;
+}
+
+uint32 input_local_port(uint32 player)
+{
+#if USE_NET
+    if (player_input.active)
+        return !online_game_replaying() && player == player_input.local ? 0 : 2;
+#endif
+    return player;
+}
+
 PAD_RUMBLE pad_rumble[2];
 
 void input_rumble_start(uint32 port, uint32 frames, uint32 strength, uint32 delay, uint32 decay)
 {
     FUNCTION_MARKER(0x80012028, "SLUS_005.10");
+#if USE_NET
+    port = input_local_port(port);
+    if (port >= 2)
+        return;
+#endif
     pad_rumble[port].frames = (uint8)frames;
     pad_rumble[port].strength = (uint8)strength;
     pad_rumble[port].delay = (uint8)delay;
@@ -50,12 +174,22 @@ void input_rumble_start(uint32 port, uint32 frames, uint32 strength, uint32 dela
 void input_rumble_set_frames(uint32 port, uint8 frames)
 {
     FUNCTION_MARKER(0x80012050, "SLUS_005.10");
+#if USE_NET
+    port = input_local_port(port);
+    if (port >= 2)
+        return;
+#endif
     pad_rumble[port].frames = frames;
 }
 
 void input_rumble_set_decay(uint32 port, uint32 strength, uint32 delay, uint32 decay)
 {
     FUNCTION_MARKER(0x80012068, "SLUS_005.10");
+#if USE_NET
+    port = input_local_port(port);
+    if (port >= 2)
+        return;
+#endif
     pad_rumble[port].strength = (uint8)strength;
     pad_rumble[port].delay = (uint8)delay;
     pad_rumble[port].decay = (uint8)decay;
@@ -195,6 +329,9 @@ uint32 input_poll(void)
     const PAD_BUTTON_MAPPING *mapping;
     sint32 type;
     FUNCTION_MARKER(0x800120D4, "SLUS_005.10");
+#if USE_NET
+    online_ui_poll();
+#endif
     /* service asynchronous input even when the caller does not wait for VSync */
     psx_native_poll_events();
     if (input_queue.producer != (uint32)input_queue.consumer)

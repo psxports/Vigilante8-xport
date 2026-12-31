@@ -49,6 +49,15 @@ uint32 hud_message_center(uint32 player, const char *text)
     return hud_message_set(&hud_messages[player], text, x, y);
 }
 
+uint32 hud_message_player(sint32 identifier, const char *text)
+{
+#if USE_NET
+    if (input_players_active())
+        return input_local_port(~(uint32)identifier) < 2 ? hud_message_center(0, text) : 0;
+#endif
+    return hud_message_center(video_state.split_layout != 0 ? 0u - (uint32)identifier : 0, text);
+}
+
 uint32 hud_message_draw(HUD_MESSAGE *message, FONT *font, uint32 *ordering, uint32 ticks)
 {
     sint32 offset;
@@ -72,7 +81,8 @@ uint32 hud_message_draw(HUD_MESSAGE *message, FONT *font, uint32 *ordering, uint
     font->tint.r = (uint8)intensity;
     font->tint.g = (uint8)intensity;
     font->tint.b = (uint8)intensity;
-    font_attach_text(font, message->text, message->x, message->y, ordering);
+    if (ordering != NULL)
+        font_attach_text(font, message->text, message->x, message->y, ordering);
     pos[0] = saved_byte0;
     pos[1] = saved_byte1;
     remaining = message->lifetime - ticks;
@@ -397,6 +407,28 @@ uint32 hud_load_assets(void)
         else if (header[0] == 0x46424F58)
         {
             ++weapon;
+#if USE_NET
+            if (input_players_active())
+            {
+                // arms contains the engine loop, common contains the vehicle effects
+                sint32 local = weapon == match_state.cars[0];
+                XASSERT(weapon < VEHICLE_VARIANT_COUNT);
+                res = res_read_stream(header[1], local);
+                XASSERT(res->sound_bank != NULL && res->sound_bank->sample_count == 1);
+                res_library[weapon]->engine_bank = res->sound_bank;
+                res->sound_bank = NULL;
+                if (local)
+                {
+                    res_library[16] = res;
+                    hud_indicator_model = model_create_from_table(res, 0);
+                }
+                else
+                    res_destroy(res);
+                if (weapon + 1 == VEHICLE_VARIANT_COUNT)
+                    break;
+                continue;
+            }
+#endif
             if (weapon == ((sint8)match_state.cars[0]))
             {
                 res = res_read_stream(header[1], 1);
@@ -692,6 +724,10 @@ void hud_draw_target_markers(const VEHICLE *player, const MATRIX *matrix, uint32
     sint32 scale;
     FUNCTION_MARKER(0x8002B7BC, "SLUS_005.10");
     target = player->target.object;
+#if USE_NET
+    if (input_players_active() && target && target->kind == 2 && !target->counter)
+        target = NULL;
+#endif
     if (target != 0)
     {
         weapon = player->nodes[VEHICLE_NODE_WEAPON_0 + (uint32)player->controls.sel_weapon];
@@ -709,7 +745,8 @@ void hud_draw_target_markers(const VEHICLE *player, const MATRIX *matrix, uint32
             radius = target->extent;
             model = hud_marker_models[(uint32)(weapon != 0 && (weapon->flags & 0x4000) != 0)];
         }
-        hud_draw_target_model(pos, radius, model, matrix, scale, ordering);
+        if (pos != target->matrix.t || !hd_game_target(target, model, scale))
+            hud_draw_target_model(pos, radius, model, matrix, scale, ordering);
     }
     if (player->timer[VEHICLE_TIMER_POSITION] != 0)
     {

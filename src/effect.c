@@ -1,9 +1,11 @@
 #include <string.h>
-#include "game.h"
-#include "effect.h"
-#include "vehicle.h"
 #include <stddef.h>
 #include <stdlib.h>
+
+#include "game.h"
+#include "online_game.h"
+#include "effect.h"
+#include "vehicle.h"
 
 static void advance_debris_pos(OBJECT *object)
 {
@@ -197,7 +199,7 @@ const OBJECT_HANDLER debris_handler = {debris_callback};
 
 const OBJECT_HANDLER weapon_pickup_handler = {pickup_debris_callback};
 
-static const OBJECT_FACTORY detached_debris_factory = {&debris_type, NULL};
+const OBJECT_FACTORY detached_debris_factory = {&debris_type, NULL};
 
 OBJECT *object_detach_to_debris(OBJECT *object)
 {
@@ -238,23 +240,15 @@ OBJECT *object_detach_to_debris(OBJECT *object)
     return object;
 }
 
-typedef struct GROUP_PARTICLE
-{
-    OBJECT object;
-    SVECTOR3 spin;
-    VECTOR3 vel;
-    uint32 lifetime;
-} GROUP_PARTICLE;
-
 static sint32 effect_grp_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 static sint32 effect_delayed_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 static sint32 effect_tumble_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 
 const OBJECT_TYPE effect_tumble_type = {sizeof(OBJECT), NULL};
-static const OBJECT_TYPE grp_particle_type = {sizeof(GROUP_PARTICLE), NULL};
-static const OBJECT_HANDLER grp_handler = {effect_grp_callback};
-static const OBJECT_HANDLER delayed_handler = {effect_delayed_callback};
-static const OBJECT_HANDLER tumble_handler = {effect_tumble_callback};
+const OBJECT_TYPE grp_particle_type = {sizeof(GROUP_PARTICLE), NULL};
+const OBJECT_HANDLER grp_handler = {effect_grp_callback};
+const OBJECT_HANDLER delayed_handler = {effect_delayed_callback};
+const OBJECT_HANDLER tumble_handler = {effect_tumble_callback};
 
 static void effect_emit_desc(RESOURCE *res, uint32 idx, const MATRIX *matrix);
 static OBJECT *effect_create_grp(RESOURCE *res, uint32 kind, const MATRIX *matrix, const sint32 *spread, sint32 count);
@@ -599,7 +593,7 @@ static sint32 effect_tumble_callback(OBJECT *object, uint32 mode, const OBJECT_E
 static sint32 effect_ground_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 static sint32 effect_flash_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 const OBJECT_HANDLER effect_ground_handler = {effect_ground_callback};
-static const OBJECT_HANDLER flash_handler = {effect_flash_callback};
+const OBJECT_HANDLER flash_handler = {effect_flash_callback};
 
 OBJECT *effect_spawn_at(const sint32 *pos, uint32 kind)
 {
@@ -685,15 +679,27 @@ static sint32 effect_ground_callback(OBJECT *base, uint32 mode, const OBJECT_EVE
     return 0;
 }
 
+#if USE_NET
+const OBJECT_TYPE effect_flash_type = {sizeof(OBJECT), NULL};
+#endif
+
 void effect_flash_at(const sint32 *pos, uint32 color)
 {
     OBJECT *effect;
     FUNCTION_MARKER(0x8003FEA8, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return;
+#endif
     if (video_state.split_layout != 0)
         return;
     if (visibility_test(pos, 0) == 0)
         return;
+#if USE_NET
+    effect = object_allocate(&effect_flash_type);
+#else
     effect = object_allocate(&object_base_type);
+#endif
     effect->flags = 160;
     effect->matrix.t[2] = 128;
     effect->matrix.t[0] = color;
@@ -707,6 +713,10 @@ static sint32 effect_flash_callback(OBJECT *base, uint32 mode, const OBJECT_EVEN
     uint32 distance, channel[3], progress, i;
     sint32 color;
     FUNCTION_MARKER(0x8003EE88, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return 0;
+#endif
     if (mode != 0 || ticks == 0)
         return 0;
     distance = base->matrix.t[2] - 128;
@@ -727,14 +737,7 @@ static sint32 effect_flash_callback(OBJECT *base, uint32 mode, const OBJECT_EVEN
     return -1;
 }
 
-typedef struct SPARK_PARTICLE
-{
-    OBJECT object;
-    uint8 lifetime;
-    VECTOR3 vel;
-} SPARK_PARTICLE;
-
-static const OBJECT_TYPE spark_particle_type = {sizeof(SPARK_PARTICLE), NULL};
+const OBJECT_TYPE spark_particle_type = {sizeof(SPARK_PARTICLE), NULL};
 
 static sint32 sparks_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -793,7 +796,7 @@ static sint32 sparks_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *e
     return 0;
 }
 
-static const OBJECT_HANDLER sparks_handler = {sparks_callback};
+const OBJECT_HANDLER sparks_handler = {sparks_callback};
 
 OBJECT *effect_spawn_sparks(const sint32 *pos)
 {
@@ -985,7 +988,7 @@ static sint32 particle_damage_callback(OBJECT *base, uint32 mode, const OBJECT_E
         object_register(&child->object);
         object->timer = object->period;
         owner = object_hierarchy_root(base);
-        vehicle_apply_damage((VEHICLE *)owner, -object->object.counter, base->matrix.t, 1);
+        vehicle_hit_from((VEHICLE *)owner, -object->object.counter, base->matrix.t, 1, base);
         return 0;
     }
     if (mode == 2)
@@ -1024,26 +1027,8 @@ PARTICLE_EMITTER *particle_emitter_create(RESOURCE *res, uint32 kind, const sint
     return object;
 }
 
-typedef struct SPIRAL_EMITTER
-{
-    OBJECT object;
-    uint16 timer, period;
-    uint32 radial_step;
-    sint32 vertical;
-    uint16 phase_step, pitch_step, tpl;
-    RESOURCE *res;
-} SPIRAL_EMITTER;
-
-typedef struct SPIRAL_PARTICLE
-{
-    OBJECT object;
-    uint16 phase_step, pitch_step, orbit_phase;
-    sint32 vertical_vel;
-    uint32 radius, radial_step;
-} SPIRAL_PARTICLE;
-
-static const OBJECT_TYPE spiral_emitter_type = {sizeof(SPIRAL_EMITTER), NULL};
-static const OBJECT_TYPE spiral_particle_type = {sizeof(SPIRAL_PARTICLE), NULL};
+const OBJECT_TYPE spiral_emitter_type = {sizeof(SPIRAL_EMITTER), NULL};
+const OBJECT_TYPE spiral_particle_type = {sizeof(SPIRAL_PARTICLE), NULL};
 
 static sint32 spiral_emitter_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -1115,7 +1100,7 @@ static sint32 spiral_emitter_callback(OBJECT *base, uint32 mode, const OBJECT_EV
     return 0;
 }
 
-static const OBJECT_HANDLER spiral_handler = {spiral_emitter_callback};
+const OBJECT_HANDLER spiral_handler = {spiral_emitter_callback};
 
 OBJECT *spiral_emitter_create(RESOURCE *res, uint32 kind, const sint32 *pos)
 {
@@ -1139,16 +1124,9 @@ OBJECT *spiral_emitter_create(RESOURCE *res, uint32 kind, const sint32 *pos)
     return &object->object;
 }
 
-typedef struct SPLASH_EMITTER
-{
-    OBJECT object;
-    uint16 timer, interval, child_template;
-    RESOURCE *res;
-} SPLASH_EMITTER;
-
-static const OBJECT_TYPE splash_emitter_type = {sizeof(SPLASH_EMITTER), NULL};
+const OBJECT_TYPE splash_emitter_type = {sizeof(SPLASH_EMITTER), NULL};
 static sint32 splash_emitter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER splash_emitter_handler = {splash_emitter_callback};
+const OBJECT_HANDLER splash_emitter_handler = {splash_emitter_callback};
 
 static OBJECT *splash_binding_create(RESOURCE *res, uint32 idx)
 {

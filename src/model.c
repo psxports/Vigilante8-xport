@@ -61,6 +61,10 @@ MODEL *model_create(RESOURCE *res, uint32 idx)
     src_end = res->bin.data + res->bin.bytes;
     model = calloc(1, sizeof(*model));
     XASSERT(model != NULL);
+#if USE_NET
+    model->net_resource = res;
+    model->net_index = idx;
+#endif
     model->material_count = part->material_slots;
     model->materials = calloc(model->material_count, sizeof(*model->materials));
     XASSERT((model->material_count == 0) || (model->materials != NULL));

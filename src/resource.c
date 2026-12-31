@@ -228,6 +228,10 @@ uint32 res_destroy(RESOURCE *res)
     free(res->anim.data);
     if (res->sound_bank != 0)
         audio_bank_destroy(res->sound_bank);
+#if USE_NET
+    if (res->engine_bank != NULL)
+        audio_bank_destroy(res->engine_bank);
+#endif
     result = res_free_desc(res);
     free(bin.data);
     return result;
@@ -276,6 +280,11 @@ TEXTURE *res_acquire_tex(RESOURCE *res, uint32 idx)
     idx &= 0xFFFF;
     XASSERT(idx < res->material_count);
     tex = &res->materials[idx];
+#if USE_NET
+    // snapshot models must not wrap a resident texture into a reload
+    if (input_players_active() && tex->ready == 0xFFFF)
+        return tex;
+#endif
     count = tex->ready + 1;
     tex->ready = count;
     if ((count & 0xFFFF) == 1)

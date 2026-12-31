@@ -1,4 +1,5 @@
 #include "game.h"
+#include "online_game.h"
 #include "psx_spu.h"
 #include "vehicle.h"
 
@@ -102,7 +103,7 @@ static sint32 saucer_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *eve
     uint32 update = mode == 0 && event != NULL ? event->val.scalar : 0;
     PAD_INPUT *input;
     const TERRAIN_SURFACE *surface;
-    uint32 timer, player;
+    uint32 timer;
     uint32 channel_address, volume, pitch;
     uint32 val;
     sint32 speed;
@@ -123,7 +124,7 @@ static sint32 saucer_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *eve
         {
             surface = terrain_surface_at(object->rigid.object.matrix.t[0], object->rigid.object.matrix.t[2]);
             val = ~object->rigid.object.id;
-            input = &pad_input[val];
+            input = input_player(val);
             if ((sint16)surface->properties[3] == 7)
             {
                 object->rigid.vel.x = -object->rigid.vel.x;
@@ -142,10 +143,7 @@ static sint32 saucer_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *eve
                     if (object->rigid.object.id < 0)
                     {
                         vehicle_message(message, object->controls.combo_count);
-                        player = 0;
-                        if (video_state.split_layout != 0)
-                            player = -object->rigid.object.id;
-                        hud_message_center(player, message);
+                        hud_message_player(object->rigid.object.id, message);
                         vehicle_play_voice(object);
                     }
                     object->controls.combo_total += object->controls.combo_count;
@@ -157,12 +155,18 @@ static sint32 saucer_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *eve
             {
                 channel_address = 0x1F801BF0 + ((uint32)object->rigid.object.voice << 4);
                 volume = audio_pos_volume(object->rigid.object.matrix.t);
-                spu_mmio_write(NULL, channel_address, 4, volume, 15);
+#if USE_NET
+                if (!online_game_replaying())
+#endif
+                    spu_mmio_write(NULL, channel_address, 4, volume, 15);
                 speed = object->speed / 8;
                 pitch = 768;
                 if (speed >= 768)
                     pitch = speed <= 1536 ? speed : 1536;
-                spu_mmio_write(NULL, channel_address + 4, 2, (uint16)pitch, 3);
+#if USE_NET
+                if (!online_game_replaying())
+#endif
+                    spu_mmio_write(NULL, channel_address + 4, 2, (uint16)pitch, 3);
             }
         }
         if (update != 0)

@@ -1,15 +1,9 @@
 #include <stdlib.h>
 #include "game.h"
 #include "camera.h"
+#include "sandfact.h"
 
-typedef struct SAND_FACTORY
-{
-    OBJECT object;
-    uint16 *heights;
-    sint32 max_height;
-} SAND_FACTORY;
-
-static const OBJECT_TYPE sand_factory_type = {sizeof(SAND_FACTORY), NULL};
+const OBJECT_TYPE sand_factory_type = {sizeof(SAND_FACTORY), NULL};
 
 static sint32 sand_factory_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -260,13 +254,8 @@ static sint32 sand_factory_callback(OBJECT *object, uint32 mode, const OBJECT_EV
                     }
                     if (changed == 0 && zone->id == 0)
                     {
-                        LEVEL_AREA *prev, *next;
                         navigation_fill_area(&zone->rect, 0x8F80);
-                        prev = zone->prev;
-                        next = zone->next;
-                        next->prev = prev;
-                        prev->next = next;
-                        free(zone);
+                        level_area_remove(zone);
                     }
                     return 0;
                 }
@@ -296,7 +285,7 @@ const OBJECT_FACTORY sandfact_sand_fact_factory = {&sand_factory_type, NULL};
 const OBJECT_HANDLER sandfact_sand_fact_handler = {sand_factory_callback};
 
 static sint32 sand_vehicle_launch_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER sand_vehicle_launch_handler = {sand_vehicle_launch_callback};
+const OBJECT_HANDLER sand_vehicle_launch_handler = {sand_vehicle_launch_callback};
 
 static sint32 sand_elevator_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

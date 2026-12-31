@@ -511,6 +511,36 @@ static COLLISION_CONTACT *col_find_child_contact(OBJECT *object0, OBJECT *object
     return NULL;
 }
 
+#if USE_NET
+static sint32 col_query_node(OBJECT_NODE *node, void *context)
+{
+    OBJECT *object = context, *other = node->object;
+    uint32 axis;
+    sint64 radius = (sint64)object->extent + other->extent;
+    if (object == other || (other->flags & 0x20))
+        return 0;
+    for (axis = 0; axis < 3; ++axis)
+    {
+        sint64 delta = (sint64)object->matrix.t[axis] - other->matrix.t[axis];
+        if (delta <= -radius || delta >= radius)
+            return 0;
+    }
+    if ((other->flags & 0x800) && col_find_child_contact(object, other, &other->matrix) != NULL)
+        return 1;
+    return col_find_object_contact(object, other, &object->matrix, &other->matrix) != NULL;
+}
+
+sint32 object_intersects_world(OBJECT *object)
+{
+    COLLISION_CONTACT saved = col_contact;
+    sint32 result = object_list_visit(&object_active, col_query_node, object, 0);
+    if (!result && object_tree != NULL)
+        result = object_tree_visit(object_tree, col_query_node, object);
+    col_contact = saved;
+    return result;
+}
+#endif
+
 static uint32 col_process_pair(OBJECT *object0, OBJECT *object1)
 {
     sint32 radius, distance;
@@ -739,7 +769,7 @@ uint32 vehicle_handle_col(VEHICLE *object, COLLISION_CONTACT *contact)
                 {
                     const uint8 *name = object_disp_name(object);
                     game_format_string((uint8 *)message, sizeof(message), RESULT_TEXT_TOTALED, name);
-                    hud_message_center(video_state.split_layout != 0 ? 0u - owner->rigid.object.id : 0, message);
+                    hud_message_player(owner->rigid.object.id, message);
                 }
                 vehicle_destroy(object);
                 effect_flash_at(base->matrix.t, 0x080000FF);
@@ -752,7 +782,7 @@ uint32 vehicle_handle_col(VEHICLE *object, COLLISION_CONTACT *contact)
                 }
             }
         }
-        vehicle_apply_damage(object, -other->counter, resolved->point.v, 1);
+        vehicle_damage_from(object, -other->counter, resolved->point.v, 1, other);
         return 0;
     }
     if ((uint32)other->kind == 1)
@@ -797,7 +827,7 @@ uint32 vehicle_handle_col(VEHICLE *object, COLLISION_CONTACT *contact)
             damage = transfer / 8192;
             if (damage < -8)
             {
-                vehicle_apply_damage_if_vulnerable(object, damage, resolved->point.v, 1);
+                vehicle_hit_from(object, damage, resolved->point.v, 1, other);
                 player_kind = base->id;
                 if (player_kind < 0)
                     input_rumble_start(~player_kind, 10, 192, 0, 64);
@@ -814,7 +844,7 @@ uint32 vehicle_handle_col(VEHICLE *object, COLLISION_CONTACT *contact)
             damage = transfer / 8192;
             if (damage < -8)
             {
-                vehicle_apply_damage_if_vulnerable(other_vehicle, damage, resolved->point.v, 1);
+                vehicle_hit_from(other_vehicle, damage, resolved->point.v, 1, base);
                 player_kind = other->id;
                 if (player_kind < 0)
                     input_rumble_start(~player_kind, 10, 192, 0, 64);

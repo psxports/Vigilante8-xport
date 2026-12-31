@@ -16,12 +16,18 @@
 #include "psx.h"
 #include "psx_spu.h"
 #include "game.h"
+#include "online_game.h"
 #include "asset_stream.h"
 
 AUDIO_PLAYBACK audio_playback = {0, 0, {0}, 0, 0, 4, NULL};
 
-/* the SDK allocator uses one terminal record in addition to its 16 entries */
-static uint32 sample_heap[17][2];
+// online matches keep all vehicle engines resident for late joins
+#if USE_NET
+enum { SAMPLE_BANK_LIMIT = 16 + VEHICLE_VARIANT_COUNT };
+#else
+enum { SAMPLE_BANK_LIMIT = 16 };
+#endif
+static uint32 sample_heap[SAMPLE_BANK_LIMIT + 1][2];
 
 static uint32 audio_key_voices(uint32 enabled, uint32 mask);
 
@@ -32,8 +38,8 @@ static void audio_device_initialize(void)
     SpuInit();
     SpuSetTransferMode(1);
     memset(sample_heap, 0, sizeof(sample_heap));
-    initialized = SpuInitMalloc(16, (char *)sample_heap);
-    XASSERT(initialized == 16);
+    initialized = SpuInitMalloc(SAMPLE_BANK_LIMIT, (char *)sample_heap);
+    XASSERT(initialized == SAMPLE_BANK_LIMIT);
 }
 
 static uint32 audio_upload_samples(const void *src, uint32 bytes)
@@ -48,6 +54,10 @@ uint32 audio_find_voice(void)
 {
     uint32 tick = game_clock.vblank_tick, mask = audio_playback.reserved_voices, idx;
     FUNCTION_MARKER(0x8004410C, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return 0;
+#endif
     for (idx = 0; idx < 24; ++idx)
     {
         if ((mask & 1) == 0)
@@ -97,6 +107,10 @@ uint32 audio_set_voice_volume(uint32 channel, uint32 volume, uint32 fallback_res
 {
     uint32 address;
     FUNCTION_MARKER(0x80044574, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return channel ? 0x1F801BF0u + (channel << 4) : fallback_result;
+#endif
     if (channel == 0)
         return fallback_result;
     address = 0x1F801BF0 + (channel << 4);
@@ -255,26 +269,21 @@ SOUND_BANK *audio_bank_read_stream(void)
     uint16 header[2];
     uint8 transfer_buffer[1024];
     SOUND_BANK *bank;
-    uint32 count, spu_address, val, base, idx, remaining, chunk;
+    uint32 count, spu_address, remaining, chunk;
     FUNCTION_MARKER(0x800441F8, "SLUS_005.10");
     asset_read_stream(header, sizeof(header));
     spu_address = SpuMalloc(((uint32)header[1] << 3) + 63 & 0xFFFFFFC0);
-    XASSERT(spu_address != 0);
+    if (spu_address == 0 || spu_address == 0xffffffffu)
+        abort();
     XASSERT((sint16)header[0] >= 0);
     count = header[0];
     bank = calloc(1, sizeof(*bank));
     XASSERT(bank != NULL);
-    bank->spu_address = ((uint16)(spu_address >> 3)) << 3;
+    bank->spu_address = (spu_address >> 3) << 3;
     bank->sample_count = count;
     bank->samples = calloc(count, sizeof(*bank->samples));
     XASSERT((count == 0) || (bank->samples != NULL));
     asset_read_stream(bank->samples, count * sizeof(*bank->samples));
-    for (idx = 0; idx < count; ++idx)
-    {
-        val = bank->samples[idx].address;
-        base = bank->spu_address >> 3;
-        bank->samples[idx].address = val + base;
-    }
     SpuSetTransferStartAddr(spu_address);
     remaining = header[1] << 3;
     while (remaining != 0)
@@ -294,6 +303,10 @@ uint32 audio_start_voice(uint32 voice, const SOUND_BANK *bank, uint32 sample, ui
     const SOUND_SAMPLE *entry;
     uint32 channel, val;
     FUNCTION_MARKER(0x800443C8, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return voice ? 0x800A2FF0u : fallback_result;
+#endif
     if (voice != 0)
     {
         XASSERT(sample < bank->sample_count);
@@ -304,7 +317,7 @@ uint32 audio_start_voice(uint32 voice, const SOUND_BANK *bank, uint32 sample, ui
         XASSERT(channel < 24u);
         SpuSetVoicePitch(channel, (uint16)val);
         SpuSetVoiceVolume(channel, (sint16)volume, (sint16)(volume >> 16));
-        SpuSetVoiceStartAddr(channel, (uint32)entry->address << 3);
+        SpuSetVoiceStartAddr(channel, (bank->spu_address + ((uint32)entry->address << 3)) & (SPU_RAM_SIZE - 1u));
         audio_key_voices(1, 1u << (channel & 31));
         val = (uint8)game_clock.vblank_tick;
         audio_playback.voice_started[channel] = (uint8)val;
@@ -329,9 +342,13 @@ void audio_play_voice(uint32 voice, const SOUND_BANK *bank, uint32 idx, uint32 v
     sint32 product;
     uint32 channel;
     FUNCTION_MARKER(0x80044484, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return;
+#endif
     if (voice == 0)
         return;
-    random = random_next();
+    random = random_sound();
     XASSERT(idx < bank->sample_count);
 
     row = &bank->samples[idx];
@@ -340,7 +357,7 @@ void audio_play_voice(uint32 voice, const SOUND_BANK *bank, uint32 idx, uint32 v
     XASSERT(channel < 24u);
     SpuSetVoicePitch(channel, (uint16)(product >> 17 & 0xFFFF));
     SpuSetVoiceVolume(channel, (sint16)(volume & 0x7FFF), (sint16)(volume >> 16 & 0x7FFF));
-    SpuSetVoiceStartAddr(channel, row->address << 3);
+    SpuSetVoiceStartAddr(channel, (bank->spu_address + ((uint32)row->address << 3)) & (SPU_RAM_SIZE - 1u));
     audio_key_voices(1, 1u << (channel & 31));
     audio_playback.voice_started[channel] = (uint8)game_clock.vblank_tick;
 }
@@ -356,6 +373,10 @@ void audio_play_effect(uint32 voice, const SOUND_BANK *bank, uint32 idx)
 uint32 audio_stop_voice(uint32 channel, uint32 incoming_v0)
 {
     FUNCTION_MARKER(0x800441C8, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return channel ? (~(audio_playback.keyed_voices & ~(1u << ((channel - 1) & 31)))) >> 16 : incoming_v0;
+#endif
     if (channel == 0)
         return incoming_v0;
     return audio_key_voices(0, 1u << (channel - 1 & 31));

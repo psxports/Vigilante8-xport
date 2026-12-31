@@ -4,14 +4,6 @@
 #include "effect.h"
 #include "hoovrdam.h"
 
-typedef struct HOOVER_CONTROLLER
-{
-    OBJECT object;
-    uint32 water_timer, water_frame;
-    TERRAIN_WATER_ANIMATION *water;
-    uint32 contact_counter;
-} HOOVER_CONTROLLER;
-
 static const VECTOR3 hoover_damage_point = {
     .v = {0, 0, 0}
 };
@@ -27,7 +19,7 @@ static void hoover_controller_release(OBJECT *object)
     hoover_water_release((HOOVER_CONTROLLER *)object);
 }
 
-static const OBJECT_TYPE hoover_controller_type = {sizeof(HOOVER_CONTROLLER), hoover_controller_release};
+const OBJECT_TYPE hoover_controller_type = {sizeof(HOOVER_CONTROLLER), hoover_controller_release};
 
 static sint32 hoover_vehicle_return_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -541,7 +533,7 @@ static sint32 hoover_shock_callback(OBJECT *object, uint32 mode, const OBJECT_EV
     return 0;
 }
 
-static const OBJECT_HANDLER hoover_shock_handler = {hoover_shock_callback};
+const OBJECT_HANDLER hoover_shock_handler = {hoover_shock_callback};
 
 static sint32 hoover_lever_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

@@ -3,15 +3,8 @@
 #include "game.h"
 #include "weapon.h"
 
-typedef struct CLOUD_STRIKE
-{
-    OBJECT object;
-    OBJECT_REF impact;
-    uint16 age;
-} CLOUD_STRIKE;
-
-static const OBJECT_TYPE cloud_strike_type = {sizeof(CLOUD_STRIKE), NULL};
-static const OBJECT_TYPE cloud_impact_type = {sizeof(OWNED_PROJECTILE), NULL};
+const OBJECT_TYPE cloud_strike_type = {sizeof(CLOUD_STRIKE), NULL};
+const OBJECT_TYPE cloud_impact_type = {sizeof(OWNED_PROJECTILE), NULL};
 
 static sint32 cloud_strike_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -44,7 +37,7 @@ static sint32 cloud_strike_callback(OBJECT *object, uint32 mode, const OBJECT_EV
     return 0;
 }
 
-static const OBJECT_HANDLER cloud_strike_handler = {cloud_strike_callback};
+const OBJECT_HANDLER cloud_strike_handler = {cloud_strike_callback};
 
 static sint32 cloud_impact_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -89,7 +82,7 @@ static sint32 cloud_impact_callback(OBJECT *object, uint32 mode, const OBJECT_EV
     return 0;
 }
 
-static const OBJECT_HANDLER cloud_impact_handler = {cloud_impact_callback};
+const OBJECT_HANDLER cloud_impact_handler = {cloud_impact_callback};
 
 static sint32 cloud_projectile_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -153,6 +146,9 @@ static sint32 cloud_projectile_callback(OBJECT *object, uint32 mode, const OBJEC
             owned->object.pos.y = words[1];
             owned->object.pos.z = words[2];
             object_ref_set(&owned->owner, &owned->object, projectile->owned.owner.object);
+#if USE_NET
+            object_inherit_credit(&owned->object, object);
+#endif
             owned->object.shape = effect->shape;
             voice = audio_find_voice();
             table = audio_playback.main_bank;
@@ -190,7 +186,7 @@ static sint32 cloud_projectile_callback(OBJECT *object, uint32 mode, const OBJEC
     return 0;
 }
 
-static const OBJECT_HANDLER cloud_projectile_handler = {cloud_projectile_callback};
+const OBJECT_HANDLER cloud_projectile_handler = {cloud_projectile_callback};
 
 static sint32 weapon_cloud_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -228,6 +224,9 @@ static sint32 weapon_cloud_callback(OBJECT *weapon, uint32 mode, const OBJECT_EV
             object_ref_set(&projectile->target, created, tracked);
             projectile->timer[0] = 0;
             object_ref_set(&projectile->owned.owner, created, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(created, &owner->rigid.object);
+#endif
             object_prepend_child(weapon->child, created);
             voice = audio_find_voice();
             res = weapon->res;
@@ -236,7 +235,7 @@ static sint32 weapon_cloud_callback(OBJECT *weapon, uint32 mode, const OBJECT_EV
             voice = audio_find_voice();
             res = weapon->res;
             bank = res->sound_bank;
-            audio_start_effect(voice, bank, 1);
+            audio_vehicle_effect(owner, voice, bank, 1);
             count = game_flow.special_effect_count;
             weapon->counter -= 1;
             owner_kind = owner->rigid.object.id;

@@ -2,6 +2,9 @@ PROJECT_ROOT := ../../..
 SHORT_NAME := V8
 FULL_NAME := Vigilante 8
 APP_DEFINES := -DXPORT_NATIVE_CD=1 -DMDEC_CUSTOM=1 -DXPORT_PAD_STATE_PSYQ43 -DXPORT_PAD_DEFAULT_ANALOG=1 -DFIELD_RATE=60 -DWND_WIDTH=960 -DWND_HEIGHT=720 -DWND_TITLE='"Vigilante 8 (xport)"'
+ifeq ($(USE_NET),1)
+APP_DEFINES += -DXPORT_VRAM_HEIGHT=1024 -DXPORT_SPU_RAM_SIZE=0x100000u
+endif
 APP_SOURCES := \
 	../../game.c \
 	../../hd.c \
@@ -61,7 +64,8 @@ APP_SOURCES := \
 	../../weapon_emitter.c \
 	../../weapon_delayed.c \
 	../../weapon_critter.c \
-	../../weapon_pinball.c
+	../../weapon_pinball.c \
+	$(if $(filter 1,$(USE_NET)),../../online.c ../../online_ui.c ../../online_game.c ../../online_world.c)
 
 WEB_EXCLUDE_FILES := DATA/REDBOOK/*.RAW \
 	BOOT/SLUS_005.10 \

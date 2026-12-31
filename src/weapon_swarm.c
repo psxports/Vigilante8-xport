@@ -3,14 +3,7 @@
 #include "game.h"
 #include "weapon.h"
 
-typedef struct SWARM_PARTICLE
-{
-    OBJECT object;
-    uint8 lifetime;
-    VECTOR3 vel;
-} SWARM_PARTICLE;
-
-static const OBJECT_TYPE swarm_particle_type = {sizeof(SWARM_PARTICLE), NULL};
+const OBJECT_TYPE swarm_particle_type = {sizeof(SWARM_PARTICLE), NULL};
 
 static const struct
 {
@@ -20,6 +13,8 @@ static const struct
     {{1, 0}, {{-16384, -16384, -16384}, {16384, 16384, 16384}}},
     {0,      0                                                }
 };
+
+const COLLISION_VIEW swarm_collision_view = {&swarm_col.box.header, sizeof(swarm_col)};
 
 static sint32 swarm_particle_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -37,7 +32,7 @@ static sint32 swarm_particle_callback(OBJECT *object, uint32 mode, const OBJECT_
     return -1;
 }
 
-static const OBJECT_HANDLER swarm_particle_handler = {swarm_particle_callback};
+const OBJECT_HANDLER swarm_particle_handler = {swarm_particle_callback};
 
 static sint32 swarm_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -190,7 +185,7 @@ static sint32 swarm_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *ev
     }
 }
 
-static const OBJECT_HANDLER swarm_handler = {swarm_callback};
+const OBJECT_HANDLER swarm_handler = {swarm_callback};
 
 static sint32 weapon_swarm_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -237,7 +232,7 @@ static sint32 weapon_swarm_callback(OBJECT *weapon, uint32 mode, const OBJECT_EV
             effect_flash_at(shot->pos.v, 0x08008080);
             voice = audio_find_voice();
             table = weapon->res->sound_bank;
-            audio_start_effect(voice, table, 1);
+            audio_vehicle_effect(owner, voice, table, 1);
             voice = audio_find_voice();
             table = audio_playback.main_bank;
             audio_play_at_point(voice, table, 20, shot->pos.v);

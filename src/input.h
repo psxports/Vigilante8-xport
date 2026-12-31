@@ -44,6 +44,23 @@ typedef struct PAD_INPUT
 
 extern PAD_INPUT pad_input[2];
 
+// gameplay uses logical slots online and physical ports offline
+PAD_INPUT *input_player(uint32 player);
+uint32 input_local_port(uint32 player);
+
+#if USE_NET
+    #include "net.h"
+typedef NET_SESSION_INPUT PLAYER_COMMAND;
+
+sint32 input_players_begin(uint32 local);
+sint32 input_players_set_local(uint32 local);
+void input_players_end(void);
+sint32 input_players_active(void);
+PLAYER_COMMAND input_player_sample(void);
+// one command for each NET_SESSION_CAPACITY slot, applied once per simulation tick
+sint32 input_players_step(const PLAYER_COMMAND *commands);
+#endif
+
 typedef struct PAD_RUMBLE
 {
     uint8 output[2];

@@ -5,12 +5,6 @@
 #include "navigation.h"
 #include "xport_trace.h"
 
-struct NAV_MAP_RECORD
-{
-    uint16 parent_delta;
-    uint16 entry[4];
-};
-
 typedef struct NAV_SEARCH_NODE
 {
     struct NAV_SEARCH_NODE *next;
@@ -31,6 +25,13 @@ static struct
     NAV_SEARCH_NODE nodes[1024];
     NAV_SEARCH_NODE *available;
 } navigation;
+
+#if USE_NET
+NAV_MAP_VIEW navigation_map_view(void)
+{
+    return (NAV_MAP_VIEW){navigation.recs, navigation.count};
+}
+#endif
 
 void navigation_release_map(void)
 {
@@ -398,14 +399,14 @@ static NAV_SEARCH_NODE *navigation_neighbors(NAV_SEARCH_NODE *origin)
     return head;
 }
 
-NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
+NAV_PATH navigation_find_path(const sint32 *src, const sint32 *target)
 {
     uint32 found_cost;
     NAV_SEARCH_NODE *pool = navigation.nodes, *dst, *open, *closed = NULL;
     NAV_SEARCH_NODE *cur, *node, *neighbors, *prev, *found, *parent, *saved;
     NAV_MAP_RECORD *base, *other;
     uint16 *cell;
-    uint32 entry, improvement, count, size, i, tile;
+    uint32 entry, improvement, count, size, i, tile, path_count;
     uint32 candidate_cost, match, heuristic, node_cost;
     NAV_PATH_POINT *path, *cursor;
     FUNCTION_MARKER(0x80024D30, "SLUS_005.10");
@@ -422,7 +423,7 @@ NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
     {
         node = navigation_neighbors(dst);
         if (node == 0)
-            return NULL;
+            return (NAV_PATH){0};
         saved = navigation.available;
         navigation.available = dst;
         dst->next = saved;
@@ -433,7 +434,7 @@ NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
     {
         node = navigation_neighbors(open);
         if (node == 0)
-            return NULL;
+            return (NAV_PATH){0};
         saved = navigation.available;
         navigation.available = open;
         open->next = saved;
@@ -476,7 +477,8 @@ NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
                 ++count;
             }
             count -= count != 0;
-            path = malloc((count + 2) * sizeof(*path));
+            path_count = count + 2;
+            path = malloc(path_count * sizeof(*path));
             XASSERT(path != NULL);
             cursor = path + count;
             cursor[1].z = 0;
@@ -495,7 +497,7 @@ NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
             }
             navigation_clear_marks(open);
             navigation_clear_marks(closed);
-            return path;
+            return (NAV_PATH){path, path_count};
         }
         neighbors = navigation_neighbors(cur);
         while (neighbors != 0)
@@ -565,29 +567,30 @@ NAV_PATH_POINT *navigation_find_path(const sint32 *src, const sint32 *target)
     }
     navigation_clear_marks(open);
     navigation_clear_marks(closed);
-    return NULL;
+    return (NAV_PATH){0};
 }
 
-uint32 navigation_set_path(NAV_PATH_STATE *state, NAV_PATH_POINT *path)
+uint32 navigation_set_path(NAV_PATH_STATE *state, NAV_PATH path)
 {
     NAV_PATH_POINT *prev = state->points;
     FUNCTION_MARKER(0x80042E78, "SLUS_005.10");
     if (prev != 0)
         free(prev);
-    state->points = path;
+    state->points = path.points;
+    state->count = path.count;
     state->idx = 0;
-    state->status = path != NULL;
-    if (path != 0)
+    state->status = path.points != NULL;
+    if (path.points != NULL)
     {
-        state->target_x = path->x * 65536;
-        state->target_z = path->z * 65536;
+        state->target_x = path.points->x * 65536;
+        state->target_z = path.points->z * 65536;
     }
     return state->status;
 }
 
 void navigation_repath(NAV_PATH_STATE *state, const sint32 *src, const sint32 *target)
 {
-    NAV_PATH_POINT *path;
+    NAV_PATH path;
     FUNCTION_MARKER(0x80042EF0, "SLUS_005.10");
     path = navigation_find_path(src, target);
     if (navigation_set_path(state, path) == 0)
@@ -607,6 +610,7 @@ void navigation_release_path(NAV_PATH_STATE *state)
         free(path);
         state->points = NULL;
     }
+    state->count = 0;
 }
 
 uint32 navigation_local_heading(const OBJECT *object, NAV_PATH_STATE *state, uint32 distance)

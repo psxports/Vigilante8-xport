@@ -259,6 +259,12 @@ TERRAIN_WATER_ANIMATION *terrain_build_water_frames(sint32 idx)
      */
     recs = calloc(1, sizeof(*recs));
     XASSERT(recs != NULL);
+#if USE_NET
+    for (i = 0; i < TERRAIN_WATER_SURFACES; ++i)
+    {
+        memcpy(recs->original[i], terrain_surface((uint32)idx + i)->corner, sizeof(recs->original[i]));
+    }
+#endif
     tex_rects(&terrain_tex, &rect, NULL);
     row = idx / 16;
     base_x = (idx - (row << 4)) * terrain_mode + rect.x * 2;
@@ -413,19 +419,14 @@ uint32 terrain_height_at(uint32 x, uint32 z)
 }
 
 /* both ballistic callers use a two-cell radius */
-enum
-{
-    TERRAIN_DEFORM_CELL_COUNT = 25
-};
-
-typedef struct TERRAIN_DEFORMATION
-{
-    OBJECT object;
-    uint16 delta[TERRAIN_DEFORM_CELL_COUNT];
-    struct TERRAIN_DEFORMATION *next, **back;
-} TERRAIN_DEFORMATION;
-
 static TERRAIN_DEFORMATION *deforms;
+
+#if USE_NET
+TERRAIN_DEFORMATION **terrain_deform_head(void)
+{
+    return &deforms;
+}
+#endif
 
 static void terrain_deform_release(OBJECT *object)
 {
@@ -435,7 +436,7 @@ static void terrain_deform_release(OBJECT *object)
         deform->next->back = deform->back;
 }
 
-static const OBJECT_TYPE terrain_deform_type = {sizeof(TERRAIN_DEFORMATION), terrain_deform_release};
+const OBJECT_TYPE terrain_deform_type = {sizeof(TERRAIN_DEFORMATION), terrain_deform_release};
 
 void terrain_deform_reset(void)
 {
@@ -490,14 +491,14 @@ static sint32 terrain_deform_callback(OBJECT *object, uint32 mode, const OBJECT_
     return 0;
 }
 
-static const OBJECT_HANDLER terrain_deform_handler = {terrain_deform_callback};
+const OBJECT_HANDLER terrain_deform_handler = {terrain_deform_callback};
 
 void terrain_deform(uint32 x, uint32 z, sint32 intensity)
 {
     uint32 first_x, last_x, first_z, last_z, grid_x, grid_z;
 
     TERRAIN_DEFORMATION *deform;
-    const uint32 radius = 0x20000;
+    const uint32 radius = TERRAIN_DEFORM_RADIUS;
     uint32 counter, val, radius_sq, row_sq, distance_sq;
     uint32 numerator, amount;
     uint16 *cell;

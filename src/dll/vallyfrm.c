@@ -3,14 +3,6 @@
 #include "game.h"
 #include "vallyfrm.h"
 
-typedef struct VALLEY_CONTROLLER
-{
-    OBJECT object;
-    uint32 water_timer, water_frame;
-    TERRAIN_WATER_ANIMATION *water;
-    uint32 contact_counter;
-} VALLEY_CONTROLLER;
-
 VALLEY_FARM_STATE valley_farm_state;
 
 static void valley_water_release(VALLEY_CONTROLLER *state)
@@ -24,7 +16,7 @@ static void valley_controller_release(OBJECT *object)
     valley_water_release((VALLEY_CONTROLLER *)object);
 }
 
-static const OBJECT_TYPE valley_controller_type = {sizeof(VALLEY_CONTROLLER), valley_controller_release};
+const OBJECT_TYPE valley_controller_type = {sizeof(VALLEY_CONTROLLER), valley_controller_release};
 
 static OBJECT *valley_splash_create(RESOURCE *res, uint32 idx)
 {
@@ -272,7 +264,7 @@ static sint32 valley_foam_callback(OBJECT *object, uint32 mode, const OBJECT_EVE
     return 0;
 }
 
-static const OBJECT_HANDLER valley_foam_handler = {valley_foam_callback};
+const OBJECT_HANDLER valley_foam_handler = {valley_foam_callback};
 
 static sint32 valley_wave_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -497,7 +489,7 @@ static sint32 valley_blade_callback(OBJECT *object, uint32 mode, const OBJECT_EV
     return -1;
 }
 
-static const OBJECT_HANDLER valley_blade_handler = {valley_blade_callback};
+const OBJECT_HANDLER valley_blade_handler = {valley_blade_callback};
 
 static sint32 valley_windmill_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

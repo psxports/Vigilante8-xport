@@ -15,6 +15,7 @@ uint32 audio_set_settings(uint32 stereo, uint32 music_volume, uint32 effects_vol
 
 typedef struct SOUND_SAMPLE
 {
+    /* relative to the bank base, in eight-byte units */
     uint16 address;
     uint16 pitch;
 } SOUND_SAMPLE;
@@ -63,6 +64,8 @@ uint32 audio_resume_music(void);
 void audio_play_speech(const char *filename, sint32 character);
 void audio_stop_speech(void);
 
+struct VEHICLE;
+uint32 audio_vehicle_effect(const struct VEHICLE *owner, uint32 voice, const SOUND_BANK *bank, uint32 sample);
 uint32 audio_pos_volume(const sint32 *pos);
 uint32 audio_loop_volume(const sint32 *pos);
 

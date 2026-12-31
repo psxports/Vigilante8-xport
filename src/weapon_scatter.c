@@ -3,15 +3,7 @@
 #include "game.h"
 #include "weapon.h"
 
-/* collision routing uses the common owned-projectile prefix */
-typedef struct SCATTER_PROJECTILE
-{
-    OWNED_PROJECTILE owned;
-    VECTOR3 vel;
-    uint16 age;
-} SCATTER_PROJECTILE;
-
-static const OBJECT_TYPE scatter_projectile_type = {sizeof(SCATTER_PROJECTILE), NULL};
+const OBJECT_TYPE scatter_projectile_type = {sizeof(SCATTER_PROJECTILE), NULL};
 
 static sint32 scatter_blast_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -40,7 +32,7 @@ static sint32 scatter_blast_callback(OBJECT *object, uint32 mode, const OBJECT_E
     return 0;
 }
 
-static const OBJECT_HANDLER scatter_blast_handler = {scatter_blast_callback};
+const OBJECT_HANDLER scatter_blast_handler = {scatter_blast_callback};
 
 static sint32 scatter_projectile_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -84,6 +76,9 @@ static sint32 scatter_projectile_callback(OBJECT *object, uint32 mode, const OBJ
     effect->kind = 7;
     effect->flags = 0x514;
     effect->id = object->id;
+#if USE_NET
+    object_inherit_credit(effect, object);
+#endif
     effect->pos.x = object->matrix.t[0];
     effect->pos.y = object->matrix.t[1];
     effect->pos.z = object->matrix.t[2];
@@ -102,7 +97,7 @@ static sint32 scatter_projectile_callback(OBJECT *object, uint32 mode, const OBJ
     return -1;
 }
 
-static const OBJECT_HANDLER scatter_projectile_handler = {scatter_projectile_callback};
+const OBJECT_HANDLER scatter_projectile_handler = {scatter_projectile_callback};
 
 static sint32 weapon_scatter_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -194,6 +189,9 @@ static sint32 weapon_scatter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
                     projectile->vel.y = owner->rigid.vel.y / 128 + spread.vy;
                     projectile->vel.z = owner->rigid.vel.z / 128 + spread.vz;
                     object_ref_set(&projectile->owned.owner, shot, &owner->rigid.object);
+#if USE_NET
+                    object_inherit_credit(shot, &owner->rigid.object);
+#endif
                     object_register(shot);
                     game_flow.special_effect_count += 1;
                 }
@@ -204,7 +202,7 @@ static sint32 weapon_scatter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             voice = audio_find_voice();
             res = weapon->res;
             bank = res->sound_bank;
-            audio_start_effect(voice, bank, 0);
+            audio_vehicle_effect(owner, voice, bank, 0);
             recoil.x = -8 * local.m[0][2];
             recoil.y = -8 * local.m[1][2];
             recoil.z = -8 * local.m[2][2];

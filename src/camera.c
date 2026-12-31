@@ -1,7 +1,9 @@
+#include <stdlib.h>
 #include <string.h>
 
 #include "camera.h"
 #include "game.h"
+#include "online_game.h"
 #include "xport_trace.h"
 
 CAMERA_VIEW camera_view;
@@ -127,11 +129,17 @@ uint32 follow_camera_set_viewport(FOLLOW_CAMERA *camera)
 uint32 follow_camera_reset(FOLLOW_CAMERA *camera)
 {
     FUNCTION_MARKER(0x8003D8C4, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return 11444;
+#endif
+    if (camera->owner.object == NULL)
+        return 11444;
     hd_transform_reset(&camera->object.hd_transform);
     hd_game_reset_camera(&camera->object);
     follow_camera_set_viewport(camera);
     camera->yaw = 0;
-    camera->range = camera->owner->extent + 122880;
+    camera->range = camera->owner.object->extent + 122880;
     camera->max_step = 11444;
     camera->prev_range = 204800;
     return 11444;
@@ -143,7 +151,7 @@ FOLLOW_CAMERA *follow_camera_create(OBJECT *owner, uint32 mode)
     FUNCTION_MARKER(0x8003D918, "SLUS_005.10");
     camera = (FOLLOW_CAMERA *)object_allocate(&follow_camera_type);
     camera->object.handler = &follow_camera_handler;
-    camera->owner = owner;
+    object_ref_set(&camera->owner, &camera->object, owner);
     camera->mode = mode;
     camera->object.flags |= 0x10000;
     follow_camera_reset(camera);
@@ -159,15 +167,21 @@ MATRIX *follow_camera_place(FOLLOW_CAMERA *camera)
     sint32 terrain;
     uint32 heading;
     FUNCTION_MARKER(0x8003DA98, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+        return &camera->object.matrix;
+#endif
+    if (camera->owner.object == NULL)
+        return &camera->object.matrix;
     angles.vx = camera->pitch;
-    heading = (uint16)camera->owner->rot.y;
+    heading = (uint16)camera->owner.object->rot.y;
     angles.vz = 0;
     angles.vy = (sint16)(heading + camera->yaw);
     RotMatrixYXZ(&angles, &rot);
-    camera->object.pos.x = camera->owner->matrix.t[0] - (sint32)(rot.m[0][2] * (uint32)camera->range) / 4096;
-    z = camera->owner->matrix.t[2] - (sint32)(rot.m[2][2] * (uint32)camera->range) / 4096;
+    camera->object.pos.x = camera->owner.object->matrix.t[0] - (sint32)(rot.m[0][2] * (uint32)camera->range) / 4096;
+    z = camera->owner.object->matrix.t[2] - (sint32)(rot.m[2][2] * (uint32)camera->range) / 4096;
     camera->object.pos.z = z;
-    desired = camera->owner->matrix.t[1] - (sint32)(rot.m[1][2] * (uint32)camera->range) / 4096;
+    desired = camera->owner.object->matrix.t[1] - (sint32)(rot.m[1][2] * (uint32)camera->range) / 4096;
     terrain = terrain_height_at(camera->object.pos.x, z) - 0x8000;
     if (desired < terrain)
         terrain = desired;
@@ -177,6 +191,10 @@ MATRIX *follow_camera_place(FOLLOW_CAMERA *camera)
 
 static sint32 follow_camera_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
+#if USE_NET
+    if (online_game_replaying())
+        return 0;
+#endif
     FOLLOW_CAMERA *camera = (FOLLOW_CAMERA *)object;
     OBJECT *owner;
     uint32 ticks = event != NULL ? event->val.scalar : 0;
@@ -196,6 +214,8 @@ static sint32 follow_camera_callback(OBJECT *object, uint32 mode, const OBJECT_E
             object->flags &= 0xFFEBFFFF;
         return 0;
     }
+    if (camera->owner.object == NULL)
+        return 0;
     if ((object->flags & 0x100000) != 0)
     {
         if (timed_path_step(&object->pos, &camera->path, ticks) == 0)
@@ -227,12 +247,12 @@ static sint32 follow_camera_callback(OBJECT *object, uint32 mode, const OBJECT_E
             camera->yaw += 8;
         }
         else
-            ApplyMatrixSV(&camera->owner->matrix, &dir, &dir);
+            ApplyMatrixSV(&camera->owner.object->matrix, &dir, &dir);
         for (i = 0; i < 3; ++i)
         {
             uint32 displacement;
             displacement = (uint32)(((sint64)(i == 0 ? dir.vx : i == 1 ? dir.vy : dir.vz) * camera->range) >> 12);
-            coord = camera->owner->matrix.t[i];
+            coord = camera->owner.object->matrix.t[i];
             pos = object->pos.v[i];
             offset.v[i] = coord - displacement - pos;
         }
@@ -268,7 +288,7 @@ static sint32 follow_camera_callback(OBJECT *object, uint32 mode, const OBJECT_E
         }
     }
 update_camera_orientation:
-    owner = camera->owner;
+    owner = camera->owner.object;
     height = terrain_height_at(owner->pos.x, owner->pos.z);
     prev_height = owner->pos.y;
     if (prev_height < height)
@@ -279,7 +299,7 @@ update_camera_orientation:
             height = prev_height;
         object->pos.y = height;
     }
-    owner = camera->owner;
+    owner = camera->owner.object;
     object_look_at(object, owner->matrix.t[0], owner->matrix.t[1], owner->matrix.t[2]);
     object->rot.x += camera->pitch_offset;
     object_update_matrix(object);
@@ -290,6 +310,13 @@ uint32 follow_camera_start_path(FOLLOW_CAMERA *camera, TIMED_PATH_POINT *points)
 {
     uint32 flags;
     FUNCTION_MARKER(0x8003DBB0, "SLUS_005.10");
+#if USE_NET
+    if (online_game_replaying())
+    {
+        free(points);
+        return camera->object.flags;
+    }
+#endif
     timed_path_set(&camera->path, points);
     flags = camera->object.flags | 0x180000;
     camera->object.flags = flags;

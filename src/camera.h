@@ -31,7 +31,7 @@ void camera_set_object(const OBJECT *object, sint32 height);
 typedef struct FOLLOW_CAMERA
 {
     OBJECT object;
-    OBJECT *owner;
+    OBJECT_REF owner;
     SVECTOR3 vel;
     uint16 mode;
     sint16 pitch, yaw, pitch_offset, max_step;

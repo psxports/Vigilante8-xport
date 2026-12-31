@@ -12,6 +12,8 @@
 #include "movie.h"
 #include "video.h"
 #include "xport.h"
+#include "online_world.h"
+#include "online_game.h"
 
 OBJECT *object_create_factory(const OBJECT_FACTORY *factory, RESOURCE *res, uint32 idx, uint32 flags)
 {
@@ -290,11 +292,23 @@ OBJECT *object_allocate(const OBJECT_TYPE *type)
     object = calloc(1, type->size);
     XASSERT(object != NULL);
     object->type = type;
+#if USE_NET
+    online_world_track(object);
+#endif
     return object;
 }
 
 static uint32 object_borrow_depth;
 static OBJECT *object_release_first, *object_release_last;
+
+#if USE_NET
+static uint32 object_callback_depth;
+
+sint32 object_checkpoint_ready(void)
+{
+    return object_borrow_depth == 0 && object_callback_depth == 0 && object_release_first == NULL && object_release_last == NULL;
+}
+#endif
 
 void object_borrow_begin(void)
 {
@@ -347,6 +361,10 @@ static void object_release_payload(OBJECT *object)
     const OBJECT_TYPE *type = object->type;
     XASSERT(object->release_queued == 0u);
     XASSERT(type != NULL && type->size >= sizeof(*object));
+
+#if USE_NET
+    online_world_release(object);
+#endif
 
     while (object->references != NULL)
     {
@@ -904,13 +922,7 @@ uint32 object_disable_updates(OBJECT *object)
 
 const OBJECT_HANDLER object_anim_release_handler = {object_release_on_anim_end};
 
-typedef struct DAMAGE_STAGE_TIMER
-{
-    OBJECT object;
-    OBJECT_REF owner;
-} DAMAGE_STAGE_TIMER;
-
-static const OBJECT_TYPE damage_stage_timer_type = {sizeof(DAMAGE_STAGE_TIMER), NULL};
+const OBJECT_TYPE damage_stage_timer_type = {sizeof(DAMAGE_STAGE_TIMER), NULL};
 
 static sint32 object_complete_damage_stage(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -935,7 +947,7 @@ static sint32 object_complete_damage_stage(OBJECT *object, uint32 mode, const OB
     return 0;
 }
 
-static const OBJECT_HANDLER damage_stage_handler = {object_complete_damage_stage};
+const OBJECT_HANDLER damage_stage_handler = {object_complete_damage_stage};
 
 static void object_apply_damage_stage(OBJECT *object, RESOURCE *res, uint32 idx)
 {
@@ -1074,6 +1086,13 @@ OBJECT_LIST object_animated, object_scheduled, object_persistent_effects;
 
 static OBJECT_LIST free_nodes;
 static OBJECT_NODE node_pool[OBJECT_NODE_CAPACITY];
+
+#if USE_NET
+uint32 object_nodes_available(void)
+{
+    return object_list_count(&free_nodes);
+}
+#endif
 
 void object_list_init(OBJECT_LIST *list)
 {
@@ -1851,7 +1870,18 @@ sint32 object_event(const OBJECT_HANDLER *handler, OBJECT *object, uint32 mode, 
         return 0;
     XASSERT(handler->event != NULL);
 
+#if USE_NET
+    {
+        sint32 result;
+        XASSERT(object_callback_depth != 0xFFFFFFFFu);
+        ++object_callback_depth;
+        result = handler->event(object, mode, event);
+        --object_callback_depth;
+        return result;
+    }
+#else
     return handler->event(object, mode, event);
+#endif
 }
 
 uint32 object_apply_damage(OBJECT *object, uint32 damage)
@@ -1992,6 +2022,28 @@ uint32 object_apply_contact_damage(OBJECT *object, const COLLISION_CONTACT *cont
 
 static void object_update_ground_model(OBJECT *object);
 
+#if USE_NET
+static MATRIX *object_draw_matrix(OBJECT *object, MATRIX *corrected)
+{
+    float offset[3] = {0};
+    uint32 slot = (object->net_id & NET_SESSION_ENTITY_SLOTS) - 1;
+    if (slot >= NET_SESSION_CAPACITY || !online_game_active() || hd_game_active())
+        return &object->matrix;
+    online_game_smooth(object, offset);
+    if (!offset[0] && !offset[1] && !offset[2])
+        return &object->matrix;
+    *corrected = object->matrix;
+    for (uint32 axis = 0; axis < 3; ++axis)
+    {
+        sint64 value = (sint64)corrected->t[axis] + (sint64)offset[axis];
+        if (value < -2147483647 - 1 || value > 2147483647)
+            return &object->matrix;
+        corrected->t[axis] = (sint32)value;
+    }
+    return corrected;
+}
+#endif
+
 void render_object(OBJECT *object)
 {
     MATRIX composed, alternate_matrix = {0};
@@ -2007,10 +2059,16 @@ void render_object(OBJECT *object)
     FUNCTION_MARKER(0x8001DE08, "SLUS_005.10");
     if (object->flags & 2)
         return;
-    if (visibility_test(object->matrix.t, object->extent) == 0)
+#if USE_NET
+    MATRIX corrected;
+    MATRIX *draw = object_draw_matrix(object, &corrected);
+#else
+    MATRIX *draw = &object->matrix;
+#endif
+    if (visibility_test(draw->t, object->extent) == 0)
         return;
     sel = &composed;
-    CompMatrixLV(&camera_view.view, &object->matrix, &composed);
+    CompMatrixLV(&camera_view.view, draw, &composed);
     camera_depth = composed.t[2];
     if (camera_depth > 0x3FFFFF)
         return;
@@ -2808,3 +2866,11 @@ uint32 object_apply_force(RIGID_OBJECT *object, const sint32 *vel, const sint32 
     object->angular_vel.z = result;
     return result;
 }
+
+#if USE_NET
+void object_inherit_credit(OBJECT *object, const OBJECT *source)
+{
+    object->net_owner = source != NULL ? source->net_owner : 0;
+    object->net_token = source != NULL ? source->net_token : 0;
+}
+#endif

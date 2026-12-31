@@ -4,15 +4,6 @@
 #include "game.h"
 #include "weapon.h"
 
-typedef struct CRITTER_PROJECTILE
-{
-    OWNED_PROJECTILE owned;
-    OBJECT_REF target;
-    sint32 target_id;
-    VECTOR3 vel;
-    NAV_PATH_STATE navigation;
-} CRITTER_PROJECTILE;
-
 static const VECTOR3 critter_recoil = {
     .v = {0, 65536, 0}
 };
@@ -22,7 +13,7 @@ static void critter_release(OBJECT *object)
     navigation_release_path(&((CRITTER_PROJECTILE *)object)->navigation);
 }
 
-static const OBJECT_TYPE critter_type = {sizeof(CRITTER_PROJECTILE), critter_release};
+const OBJECT_TYPE critter_type = {sizeof(CRITTER_PROJECTILE), critter_release};
 
 static void critter_extract_rot(const MATRIX *src, SVECTOR3 *output)
 {
@@ -55,7 +46,7 @@ static sint32 critter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
     uint32 difference;
     uint32 path_x;
     uint32 path_z;
-    NAV_PATH_POINT *path;
+    NAV_PATH path;
     uint32 voice;
     const RESOURCE *res;
     const SOUND_BANK *bank;
@@ -92,11 +83,11 @@ static sint32 critter_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
             if (object_list_find(&object_active, target) == 0)
                 goto explode;
             path = navigation_find_path(object->matrix.t, projectile->target.object->pos.v);
-            if (path != 0)
+            if (path.points != NULL)
             {
-                path_x = (uint32)path->x << 16;
-                path_z = (uint32)path->z << 16;
-                free(path);
+                path_x = (uint32)path.points->x << 16;
+                path_z = (uint32)path.points->z << 16;
+                free(path.points);
             }
             else
             {
@@ -175,7 +166,7 @@ explode:;
     return -1;
 }
 
-static const OBJECT_HANDLER critter_handler = {critter_callback};
+const OBJECT_HANDLER critter_handler = {critter_callback};
 
 static sint32 weapon_critter_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -226,6 +217,9 @@ static sint32 weapon_critter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
                 projectile->vel.v[i] = vel / 128 - 1750 * dir / 4096 + 800 * basis / 4096;
             }
             object_ref_set(&projectile->owned.owner, created, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(created, &owner->rigid.object);
+#endif
             tracked = owner->target.object;
             if (tracked == 0)
                 tracked = &owner->rigid.object;
@@ -239,7 +233,7 @@ static sint32 weapon_critter_callback(OBJECT *weapon, uint32 mode, const OBJECT_
             audio_start_voice_at_point(voice, table, 20, created->pos.v);
             voice = audio_find_voice();
             table = weapon->res->sound_bank;
-            audio_start_effect(voice, table, 1);
+            audio_vehicle_effect(owner, voice, table, 1);
             if (weapon->counter < 4)
             {
                 object_destroy_tree(object_detach(src));

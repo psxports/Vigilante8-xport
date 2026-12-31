@@ -4,6 +4,30 @@
 #include "text.h"
 #include "psx.h"
 
+#if USE_NET
+uint32 text_edit_apply(TEXT_EDIT *edit)
+{
+    uint32 index, erase;
+    if (edit->serial == xport_text.serial)
+        return 0;
+    edit->serial = xport_text.serial;
+    for (index = 0; index <= XPORT_TEXT_LIMIT; ++index)
+    {
+        erase = xport_text.erase[index];
+        edit->length -= erase < edit->length ? erase : edit->length;
+        edit->text[edit->length] = '\0';
+        if (xport_text.text[index] == '\0')
+            break;
+        if (edit->length + 1 < edit->capacity)
+        {
+            edit->text[edit->length++] = xport_text.text[index];
+            edit->text[edit->length] = '\0';
+        }
+    }
+    return xport_text.action;
+}
+#endif
+
 /* formatter defaults are flags, width and precision */
 const uint32 text_format_defaults[3] = {0, 0, 0};
 

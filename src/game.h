@@ -51,6 +51,8 @@ extern GAME_CLOCK game_clock;
 
 uint32 game_prepare_media(void);
 void game_bind_events(void);
+void game_step(uint32 elapsed);
+uint32 game_difficulty(void);
 
 typedef struct LEVEL_PARAMETERS
 {
@@ -120,6 +122,7 @@ typedef struct GAME_OPTIONS
     uint8 difficulty;
     sint8 scr_x;
     sint8 scr_y;
+    char nickname[PROFILE_NICKNAME_LIMIT + 1];
 } GAME_OPTIONS;
 
 extern GAME_OPTIONS game_options;

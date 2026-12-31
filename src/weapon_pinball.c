@@ -34,7 +34,7 @@ static sint32 pinball_visual_callback(OBJECT *object, uint32 mode, const OBJECT_
     return 0;
 }
 
-static const OBJECT_HANDLER pinball_visual_handler = {pinball_visual_callback};
+const OBJECT_HANDLER pinball_visual_handler = {pinball_visual_callback};
 
 static sint32 pinball_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -191,7 +191,7 @@ static sint32 pinball_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
     }
 }
 
-static const OBJECT_HANDLER pinball_handler = {pinball_callback};
+const OBJECT_HANDLER pinball_handler = {pinball_callback};
 
 static sint32 weapon_pinball_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -273,13 +273,16 @@ static sint32 weapon_pinball_callback(OBJECT *weapon, uint32 mode, const OBJECT_
                 projectile->timer[1] = timer;
                 timer += 60;
                 object_ref_set(&projectile->owned.owner, effect, &owner->rigid.object);
+#if USE_NET
+                object_inherit_credit(effect, &owner->rigid.object);
+#endif
                 object_ref_set(&projectile->target, effect, followed);
                 projectile->vel.z = dir;
                 object_activate(effect);
             }
             voice = audio_find_voice();
             table = weapon->res->sound_bank;
-            audio_start_effect(voice, table, 2);
+            audio_vehicle_effect(owner, voice, table, 2);
             voice = audio_find_voice();
             table = weapon->res->sound_bank;
             audio_start_voice_at_point(voice, table, 1, world.t);

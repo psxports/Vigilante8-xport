@@ -1,25 +1,7 @@
 #include "game.h"
 #include "projectile.h"
 #include "camera.h"
-
-typedef struct CANYON_ROCK CANYON_ROCK;
-
-typedef struct CANYON_CONTROLLER
-{
-    OBJECT object;
-    CANYON_ROCK *first, *last;
-    uint32 rock_count;
-} CANYON_CONTROLLER;
-
-struct CANYON_ROCK
-{
-    OBJECT object;
-    VECTOR3 vel;
-    SVECTOR spin;
-    uint16 spin_scale;
-    CANYON_CONTROLLER *controller;
-    CANYON_ROCK *prev, *next;
-};
+#include "canynlnd.h"
 
 static const VECTOR3 canyon_damage_point = {
     .v = {0, 0, 0}
@@ -96,8 +78,8 @@ static sint32 canyon_remove_rock(CANYON_ROCK *rock)
     return -1;
 }
 
-static const OBJECT_TYPE canyon_controller_type = {sizeof(CANYON_CONTROLLER), canyon_controller_release};
-static const OBJECT_TYPE canyon_rock_type = {sizeof(CANYON_ROCK), canyon_rock_release};
+const OBJECT_TYPE canyon_controller_type = {sizeof(CANYON_CONTROLLER), canyon_controller_release};
+const OBJECT_TYPE canyon_rock_type = {sizeof(CANYON_ROCK), canyon_rock_release};
 
 static OBJECT *canyon_boulder_src_create(RESOURCE *res, uint32 idx)
 {
@@ -250,7 +232,7 @@ static sint32 canyon_rock_callback(OBJECT *object, uint32 mode, const OBJECT_EVE
     return 0;
 }
 
-static const OBJECT_HANDLER canyon_rock_handler = {canyon_rock_callback};
+const OBJECT_HANDLER canyon_rock_handler = {canyon_rock_callback};
 
 static sint32 canyon_boulder_src_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -352,17 +334,11 @@ const OBJECT_HANDLER canynlnd_canyn_lnd_handler = {canyon_controller_callback};
 const OBJECT_FACTORY canynlnd_boulder_l_factory = {&object_base_type, canyon_boulder_src_create};
 const OBJECT_HANDLER canynlnd_boulder_l_handler = {canyon_boulder_src_callback};
 
-typedef struct CANYON_BEAM
-{
-    OBJECT object;
-    OBJECT_REF anchor, passenger;
-} CANYON_BEAM;
-
-static const OBJECT_TYPE canyon_beam_type = {sizeof(CANYON_BEAM), NULL};
+const OBJECT_TYPE canyon_beam_type = {sizeof(CANYON_BEAM), NULL};
 static sint32 canyon_beacon_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 static sint32 canyon_beam_ride_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
-static const OBJECT_HANDLER canyon_beacon_handler = {canyon_beacon_callback};
-static const OBJECT_HANDLER canyon_beam_ride_handler = {canyon_beam_ride_callback};
+const OBJECT_HANDLER canyon_beacon_handler = {canyon_beacon_callback};
+const OBJECT_HANDLER canyon_beam_ride_handler = {canyon_beam_ride_callback};
 
 static sint32 canyon_beacon_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {

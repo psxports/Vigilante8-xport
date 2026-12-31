@@ -183,6 +183,7 @@ extern const OBJECT_FACTORY main_saucer_1_factory;
 extern const OBJECT_HANDLER main_saucer_1_handler;
 
 extern const OBJECT_HANDLER vehicle_wreck_handler;
+extern const OBJECT_HANDLER wreck_countdown_handler;
 extern const OBJECT_HANDLER weapon_pickup_handler;
 void vehicle_destroy(VEHICLE *object);
 void vehicle_announce_destroyed(VEHICLE *object);
@@ -199,7 +200,7 @@ uint32 vehicle_play_voice(const VEHICLE *object);
 VEHICLE *vehicle_create_from_variant(uint32 idx);
 VEHICLE *vehicle_spawn_src(OBJECT *src, sint32 kind);
 
-void vehicle_start_damage_smoke(VEHICLE *object);
+void vehicle_start_damage_smoke(VEHICLE *object, const OBJECT *source);
 void vehicle_show_shield(VEHICLE *object);
 
 void vehicle_remove_weapon(VEHICLE *object, uint32 slot);

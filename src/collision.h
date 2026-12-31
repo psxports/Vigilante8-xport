@@ -73,6 +73,8 @@ uint32 object_apply_col_damage(OBJECT *object, const OBJECT *other);
 uint32 object_apply_contact_damage(OBJECT *object, const COLLISION_CONTACT *contact);
 uint32 vehicle_handle_col(VEHICLE *object, COLLISION_CONTACT *contact);
 uint32 vehicle_apply_damage(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode);
+uint32 vehicle_damage_from(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode, const OBJECT *source);
+uint32 vehicle_hit_from(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode, const OBJECT *source);
 uint32 vehicle_apply_damage_if_vulnerable(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode);
 
 typedef struct TERRAIN_SURFACE TERRAIN_SURFACE;
@@ -83,5 +85,9 @@ uint32 object_col_height(const OBJECT *object, uint32 height, const sint32 *poin
 sint32 object_ground_height(const OBJECT *object, const sint32 *point, sint16 *n, const TERRAIN_SURFACE **surface_out);
 
 void col_update(void);
+
+#if USE_NET
+sint32 object_intersects_world(OBJECT *object);
+#endif
 
 #endif

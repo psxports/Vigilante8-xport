@@ -14,6 +14,7 @@
 #include "object.h"
 #include "psx_gpu.h"
 #include "skiresrt.h"
+#include "online_ui.h"
 
 const PSX_RECT shell_single_opponent_rects[SHELL_SINGLE_OPPONENT_COUNT] = {
     {16, 20,  224, 75},
@@ -252,16 +253,19 @@ static const uint8 option_text_credits[] = "Credits";
 static const uint8 option_text_save[] = "Save";
 static const uint8 option_text_load[] = "Load";
 const uint8 *const shell_legacy_options_text[8] = {option_text_game_status, option_text_memory_card, option_text_difficulty, option_text_pad_1, option_text_pad_2, option_text_audio, option_text_scr, option_text_credits};
-const SHELL_OPTION_ITEM shell_option_items[9] = {
-    {option_text_game_status, SHELL_OPTION_PROFILE     },
-    {option_text_save,        SHELL_OPTION_SAVE        },
-    {option_text_difficulty,  SHELL_OPTION_DIFFICULTY  },
-    {option_text_pad_1,       SHELL_OPTION_CONTROLLER_1},
-    {option_text_pad_2,       SHELL_OPTION_CONTROLLER_2},
-    {option_text_audio,       SHELL_OPTION_AUDIO       },
-    {option_text_scr,         SHELL_OPTION_SCREEN      },
-    {option_text_credits,     SHELL_OPTION_CREDITS     },
-    {option_text_load,        SHELL_OPTION_LOAD        },
+const SHELL_OPTION_ITEM shell_option_items[SHELL_OPTION_COUNT] = {
+    {option_text_game_status,   SHELL_OPTION_PROFILE     },
+    {option_text_save,          SHELL_OPTION_SAVE        },
+    {option_text_difficulty,    SHELL_OPTION_DIFFICULTY  },
+    {option_text_pad_1,         SHELL_OPTION_CONTROLLER_1},
+    {option_text_pad_2,         SHELL_OPTION_CONTROLLER_2},
+    {option_text_audio,         SHELL_OPTION_AUDIO       },
+    {option_text_scr,           SHELL_OPTION_SCREEN      },
+    {option_text_credits,       SHELL_OPTION_CREDITS     },
+    {option_text_load,          SHELL_OPTION_LOAD        },
+#if USE_NET
+    {(const uint8 *)"Nickname", SHELL_OPTION_NICKNAME    },
+#endif
 };
 const uint8 shell_options_cursor[] = "\177";
 const PSX_RECT shell_footer_lines[2] = {
@@ -299,7 +303,18 @@ static const uint8 menu_text_quest_status_2[] = "Objective met: Yes";
 static const uint8 menu_text_quest_status_3[] = "Objective met: No";
 
 const SHELL_MENU_TEXT shell_menu_text = {
-    {{menu_text_main_0, SHELL_MENU_SINGLE_PAGE}, {menu_text_main_1, SHELL_MENU_MULTI_PAGE}, {menu_text_main_2, SHELL_MENU_OPTIONS}, {menu_text_main_3, SHELL_MENU_QUEST}, {menu_text_main_4, SHELL_MENU_ARCADE}, {menu_text_main_5, SHELL_MENU_VERSUS}, {menu_text_main_6, SHELL_MENU_COOPERATIVE}},
+    {
+     {menu_text_main_0, SHELL_MENU_SINGLE_PAGE},
+     {menu_text_main_1, SHELL_MENU_MULTI_PAGE},
+     {menu_text_main_2, SHELL_MENU_OPTIONS},
+     {menu_text_main_3, SHELL_MENU_QUEST},
+     {menu_text_main_4, SHELL_MENU_ARCADE},
+     {menu_text_main_5, SHELL_MENU_VERSUS},
+     {menu_text_main_6, SHELL_MENU_COOPERATIVE},
+#if USE_NET
+     {(const uint8 *)"MULTIPLAYER", SHELL_MENU_ONLINE},
+#endif
+     },
     {menu_text_opponent_0, menu_text_opponent_1, menu_text_opponent_2, menu_text_opponent_3},
     menu_text_location_title,
     menu_text_quest_title,
@@ -742,7 +757,11 @@ const char *game_shell_run(void)
         shell_fade_to_black();
     }
 
-    if ((sint8)game_flow.phase == 4 && (sint8)match_state.mode == 0)
+    if ((sint8)game_flow.phase == 4 && (sint8)match_state.mode == 0
+#if USE_NET
+        && !online_ui_pending()
+#endif
+    )
     {
         if (match_result.win != 0)
         {
@@ -797,9 +816,21 @@ const char *game_shell_run(void)
     /* returning to menu stays inside this session and retains playback */
     audio_play_music(0);
 menu:
+#if USE_NET
+    if (online_ui_pending() && online_ui_run())
+        goto cleanup;
+#endif
     match_restore_settings(&match_saved_settings);
     selection = shell_select_mode();
     transition_start(1);
+#if USE_NET
+    if (selection == SHELL_MENU_ONLINE)
+    {
+        if (online_ui_run())
+            goto cleanup;
+        goto menu;
+    }
+#endif
     if (selection < 0 || selection >= 5)
         goto menu_finish;
     switch (selection)
@@ -1117,7 +1148,7 @@ cleanup:
     return result;
 }
 
-static void shell_draw_footer_font(FONT *font, uint32 count, const uint8 *const *text)
+void shell_draw_footer_font(FONT *font, uint32 count, const uint8 *const *text)
 {
     uint32 idx = 0, odd = 1, divisor, x;
     PSX_RECT rect;
@@ -1153,6 +1184,10 @@ static sint32 shell_mode_ui(FONT *font, FONT *footer, sint32 minimum, sint32 max
 {
     PSX_RECT rect = {90, 296, 320, 0}, cursor = {26, 0, 64, 64};
     sint32 index;
+#if USE_NET
+    if (minimum == 0)
+        rect.y -= 32;
+#endif
     if (!hd_menu_ui_begin())
         return 0;
     shell_draw_footer_font(footer, minimum != 0 ? ((sint8)match_state.mode < 0 ? 3 : 4) : ((sint8)match_state.mode < 0 ? 2 : 3), minimum != 0 ? shell_footer_main : shell_footer_main_root);
@@ -1162,10 +1197,19 @@ static sint32 shell_mode_ui(FONT *font, FONT *footer, sint32 minimum, sint32 max
         font->tint.r = index == cur ? 128 : 124;
         font->tint.g = index == cur ? 128 : 96;
         font->tint.b = index == cur ? 128 : 0;
-        font_draw_aligned(font, shell_menu_text.main[index].label, &rect, 0x4440, cur, minimum);
+#if USE_NET
+        uint32 item = minimum == 0 && index >= 2 ? (index == 2 ? 7 : 2) : (uint32)index;
+#else
+        uint32 item = (uint32)index;
+#endif
+        font_draw_aligned(font, shell_menu_text.main[item].label, &rect, 0x4440, cur, minimum);
         rect.y += rect.h;
     }
     cursor.y = 280 + (font->line_height + 2) * (cur - minimum);
+#if USE_NET
+    if (minimum == 0)
+        cursor.y -= 32;
+#endif
     hd_menu_cursor(object, &cursor);
     return hd_menu_ui_end();
 }
@@ -1174,7 +1218,7 @@ sint32 shell_select_mode(void)
 {
     FONT *font = NULL, *footer = NULL;
     OBJECT *object = NULL;
-    sint32 cur = 0, minimum = 0, maximum = 2;
+    sint32 cur = 0, minimum = 0, maximum = 2 + USE_NET;
     sint32 waiting = 1, ui_dirty = 0, native_dirty = 1, clock_reset, finish = 0;
     uint32 input, due, step;
     uint64 epoch = 0, field;
@@ -1264,12 +1308,22 @@ sint32 shell_select_mode(void)
             if (minimum != 0 && (input & 0x00100000) != 0)
             {
                 cur = minimum = 0;
-                maximum = 2;
+                maximum = 2 + USE_NET;
             }
             waiting = ui_dirty = 1;
             if ((input & 0x08400000) == 0 || cur >= 7)
                 continue;
+#if USE_NET
+            action = shell_menu_text.main[minimum == 0 && cur >= 2 ? (cur == 2 ? 7 : 2) : cur].action;
+            if (action == SHELL_MENU_ONLINE)
+            {
+                cur = SHELL_MENU_ONLINE;
+                finish = 1;
+                break;
+            }
+#else
             action = shell_menu_text.main[cur].action;
+#endif
             if (action == SHELL_MENU_SINGLE_PAGE)
             {
                 minimum = cur = 3;
@@ -1582,6 +1636,14 @@ select_entry:
     for (;;)
     {
         xport_poll();
+#if USE_NET
+        online_ui_poll();
+        if (online_ui_car_abort())
+        {
+            input = 0x00100000;
+            break;
+        }
+#endif
         if (hd_menu_mode())
         {
             hd_clock_reset(&clock, xport_frame(), 1);
@@ -2588,6 +2650,9 @@ static void shell_show_scr_offset(uint32 active);
 static void shell_show_audio(uint32 active);
 static uint32 shell_show_pad(uint32 active, uint32 player);
 static sint32 shell_show_profile(uint32 mode);
+#if USE_NET
+static void shell_show_nickname(void);
+#endif
 
 /* Replace only the card row with direct Save and Load actions */
 static void shell_draw_options_font(FONT *font, uint32 active, uint32 sel)
@@ -2604,7 +2669,7 @@ static void shell_draw_options_font(FONT *font, uint32 active, uint32 sel)
     cursor.y = (sint16)(128 + sel * height);
     cursor.w = 16;
     cursor.h = (sint16)height;
-    for (idx = 0; idx < 9; ++idx)
+    for (idx = 0; idx < SHELL_OPTION_COUNT; ++idx)
     {
         font->tint.rgbc = font->tint.rgbc & 0xFF000000 | (active != 0 ? 0x576044 : (idx == sel ? 0x808080 : 0x607C));
         text = shell_option_items[idx].label;
@@ -2789,6 +2854,110 @@ cleanup:
     shell_options_panel_end(&panel);
 }
 
+#if USE_NET
+static sint32 shell_nickname_ui(SHELL_OPTIONS_PANEL *panel, const char *text, uint32 active)
+{
+    const PSX_RECT field = {240, 176, 384, 40};
+    const PSX_RECT hint = {240, 232, 384, 128};
+    PSX_RECT caret = {240, 207, 8, 2};
+    const uint8 *visible = (const uint8 *)text;
+    if (!shell_options_panel_ui(panel, SHELL_OPTION_NICKNAME, active, (const uint8 *)"NICKNAME"))
+        return 0;
+    panel->font->tint.rgbc = panel->font->tint.rgbc & 0xFF000000 | 0x808080;
+    while (*visible != 0 && font_measure(panel->font, visible) > (uint32)field.w - 8)
+    {
+        ++visible;
+    }
+    font_draw_aligned(panel->font, visible, &field, 8, 0, 0);
+    if (active)
+    {
+        caret.x += (sint16)font_measure(panel->font, visible);
+        video_draw_solid_rect(&caret, 0x808080);
+    }
+    font_draw_aligned(panel->font,
+                      (const uint8 *)"A-Z a-z 0-9 space\n16 characters\nEmpty uses character "
+                                     "name\nEnter accepts  Esc cancels\nSave stores this name",
+                      &hint,
+                      0,
+                      0,
+                      0);
+    return hd_menu_ui_end();
+}
+
+static void shell_show_nickname(void)
+{
+    SHELL_OPTIONS_PANEL panel = {0};
+    char draft[PROFILE_NICKNAME_LIMIT + 1];
+    TEXT_EDIT edit = {draft, 0, sizeof(draft), 0};
+    uint32 active = 0, action = 0, due, step, input;
+    sint32 finish = 0;
+    memcpy(draft, game_options.nickname, sizeof(draft));
+    edit.length = (uint32)strlen(draft);
+    if (!shell_options_panel_begin(&panel, NULL, 0) || !shell_options_panel_fonts(&panel))
+        goto failed;
+    for (;;)
+    {
+        if (!shell_options_panel_due(&panel, NULL, NULL, &due))
+            goto failed;
+        if (active && !action)
+            action = text_edit_apply(&edit);
+        for (step = 0; step < due; ++step)
+        {
+            hd_clock_step(&panel.clock);
+            input_poll();
+            input = input_buttons.pad[0] | input_buttons.pad[1];
+            if (action)
+                continue;
+            if (active)
+            {
+                if (input & 0x900000)
+                    action = XPORT_TEXT_CANCEL;
+                else if (input & 0x8400000)
+                    action = XPORT_TEXT_ACCEPT;
+            }
+            else if (input & 0x50900000)
+            {
+                finish = 1;
+                break;
+            }
+            else if (input & 0x8400000)
+            {
+                active = 1;
+                xport_text_capture(1);
+                edit.serial = xport_text.serial;
+            }
+        }
+        if (action)
+        {
+            if (action == XPORT_TEXT_ACCEPT)
+                memcpy(game_options.nickname, draft, sizeof(draft));
+            else
+            {
+                memcpy(draft, game_options.nickname, sizeof(draft));
+                edit.length = (uint32)strlen(draft);
+            }
+            xport_text_capture(0);
+            active = action = 0;
+        }
+        if (!shell_nickname_ui(&panel, draft, active) || !shell_options_panel_present(&panel))
+            goto failed;
+        // native presentation can dispatch another input batch
+        if (active)
+            action = text_edit_apply(&edit);
+        if (finish)
+            break;
+    }
+    if (!hd_menu_transition_source())
+        goto failed;
+    goto cleanup;
+failed:
+    XASSERT(0);
+cleanup:
+    xport_text_capture(0);
+    shell_options_panel_end(&panel);
+}
+#endif
+
 static void shell_options_packing_release(VRAM_NODE *packing[10])
 {
     uint32 idx;
@@ -2871,6 +3040,7 @@ void shell_show_options(void)
             /* retain source material packing without storing framebuffer pixels */
             height = shell_session.fonts[SHELL_FONT_MENU].glyph_height;
             packing[0] = vram_allocate(224, height, 1, 1, 1, 1);
+            // nickname reuses the menu atlas without another source packing lease
             for (idx = 0; idx < 9; ++idx)
             {
                 packing[idx + 1] = vram_allocate(shell_options_layout.cursor_strip.w, height, 1, 1, 1, 1);
@@ -2912,6 +3082,11 @@ void shell_show_options(void)
             case SHELL_OPTION_LOAD:
                 shell_profile_file_action(1);
                 break;
+#if USE_NET
+            case SHELL_OPTION_NICKNAME:
+                shell_show_nickname();
+                break;
+#endif
             default:
 
                 XASSERT(0);
@@ -2924,7 +3099,7 @@ void shell_show_options(void)
         input = input_buttons.pad[0] | input_buttons.pad[1];
         if ((input & 0x10000000) != 0 && sel > 0)
             --sel;
-        if ((input & 0x40000000) != 0 && sel < 8)
+        if ((input & 0x40000000) != 0 && sel + 1 < SHELL_OPTION_COUNT)
             ++sel;
         if ((input & 0x900000) != 0)
             break;
@@ -4411,16 +4586,35 @@ static sint32 shell_location_ui(FONT *title, FONT *footer, FONT *details, const 
     title->tint.r = 124;
     title->tint.g = 96;
     title->tint.b = 0;
-    font_draw_aligned(title, shell_menu_text.location_title, &shell_selection_layout.map_title, 0x444A, excluded, 0);
-    shell_draw_footer_font(footer, 3, shell_footer_map);
+#if USE_NET
+    if (!online_ui_location())
+#endif
+    {
+        font_draw_aligned(title, shell_menu_text.location_title, &shell_selection_layout.map_title, 0x444A, excluded, 0);
+        shell_draw_footer_font(footer, 3, shell_footer_map);
+    }
     details->tint.r = 0;
     details->tint.g = 128;
     details->tint.b = 0;
-    font_draw_aligned(details, pad_text_glyph_89, &shell_selection_layout.map_preview, 2, 0, 0);
-    font_draw_aligned(details, pad_text_glyph_8a, &shell_selection_layout.map_preview, 6, 0, 0);
+#if USE_NET
+    if (online_ui_location())
+    {
+        font_draw_aligned(details, pad_text_glyph_87, &shell_selection_layout.map_preview, 8, 0, 0);
+        font_draw_aligned(details, pad_text_glyph_88, &shell_selection_layout.map_preview, 9, 0, 0);
+    }
+    else
+#endif
+    {
+        font_draw_aligned(details, pad_text_glyph_89, &shell_selection_layout.map_preview, 2, 0, 0);
+        font_draw_aligned(details, pad_text_glyph_8a, &shell_selection_layout.map_preview, 6, 0, 0);
+    }
     details->tint.r = details->tint.g = details->tint.b = 128;
     font_draw_aligned(details, location->name, &shell_selection_layout.map_details, 2, 0, 0);
     font_draw_aligned(details, location->region, &shell_selection_layout.map_details, 6, 0, 0);
+#if USE_NET
+    if (online_ui_location())
+        online_ui_location_draw(details, (const char *)location->name);
+#endif
     return hd_menu_ui_end();
 }
 
@@ -4454,7 +4648,7 @@ uint32 shell_select_location(uint32 excluded)
     uint32 count = 0, locations[10], sel = 0, shown = 0, state = 0;
     uint64 epoch = 0, field;
     FONT *font, *heading, *footer;
-    OBJECT *group, *globe, *marker, *object;
+    OBJECT *group, *globe, *marker, *object, *visible_globe, *visible_marker;
     HD_CLOCK clock;
     MATRIX matrix;
     PSX_RECT cursor, background;
@@ -4472,6 +4666,10 @@ uint32 shell_select_location(uint32 excluded)
         if (index >= 2 || (excluded & 1u << (14 - index)) == 0)
             locations[count++] = index;
     }
+#if USE_NET
+    if (online_ui_location() && match_state.arena < count)
+        sel = match_state.arena;
+#endif
     transition_stop(0);
     gpu_frame_begin();
     SetDispMask(0);
@@ -4522,8 +4720,14 @@ uint32 shell_select_location(uint32 excluded)
     memset(marker->pos.v, 0, sizeof(marker->pos.v));
     object_update_matrix(marker);
     object_update_extent(marker);
+    visible_globe = globe;
+    visible_marker = marker;
+#if USE_NET
+    if (online_ui_location())
+        visible_globe = visible_marker = NULL;
+#endif
     cursor = (PSX_RECT){shell_location(locations[0])->map_x - 16, shell_location(locations[0])->map_y - 16, 32, 32};
-    if (!hd_menu_preview(0, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(1, globe, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(2, group, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(3, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(4, marker, &cursor, 16, 16) || !hd_menu_preview_layer(1, 2) || !shell_location_masks())
+    if (!hd_menu_preview(0, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(1, visible_globe, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(2, group, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(3, NULL, &shell_selection_layout.map_globe, 120, 160) || !hd_menu_preview(4, visible_marker, &cursor, 16, 16) || !hd_menu_preview_layer(1, 2) || !shell_location_masks())
         XASSERT(0);
     hd_menu_preview_background(0, 1, 0);
     if ((hd_menu_active() && !hd_menu_prepare_native()) || !hd_object_capture(globe, ++epoch, 1) || !hd_object_capture(group, epoch, 1) || !hd_object_capture(marker, epoch, 1))
@@ -4534,6 +4738,9 @@ uint32 shell_select_location(uint32 excluded)
     for (;;)
     {
         xport_poll();
+#if USE_NET
+        online_ui_poll();
+#endif
         if (hd_menu_mode())
         {
             hd_clock_reset(&clock, xport_frame(), 1);
@@ -4552,7 +4759,7 @@ uint32 shell_select_location(uint32 excluded)
                 const SHELL_LOCATION *location = shell_location(locations[sel]);
                 shown = sel;
                 cursor = (PSX_RECT){location->map_x - 16, location->map_y - 16, 32, 32};
-                if (!hd_menu_preview(4, marker, &cursor, 16, 16))
+                if (!hd_menu_preview(4, visible_marker, &cursor, 16, 16))
                     XASSERT(0);
                 marker->rot.y = 0;
                 state = 1;
@@ -4572,6 +4779,10 @@ uint32 shell_select_location(uint32 excluded)
                 XASSERT(0);
             input_poll();
             input = input_buttons.pad[0] | input_buttons.pad[1];
+#if USE_NET
+            if (online_ui_location())
+                input = online_ui_location_input(input);
+#endif
             if ((input & 0x58500000) != 0)
             {
                 audio_play_effect(1, shell_session.sound_bank, (input & 0x50000000) != 0 ? 9 : 0);
@@ -4591,6 +4802,9 @@ uint32 shell_select_location(uint32 excluded)
         fraction = xport_frame_fract(&field);
         if (!hd_menu_present(hd_clock_phase(&clock, field, fraction)))
             XASSERT(0);
+#if USE_NET
+        online_ui_poll();
+#endif
         if ((input & 0x08500000) != 0)
             break;
     }
@@ -4671,7 +4885,19 @@ sint32 shell_show_credits(void)
             hd_clock_step(&panel.clock);
             result = xport_fmv_next(preview.rgb + preview.incoming * RGB_BYTES, RGB_BYTES, &frame);
             if (result == 0)
+            {
+#if defined(AP_WEB)
+                // web video buffering must not prevent menu navigation
+                input_poll();
+                input = input_buttons.pad[0] | input_buttons.pad[1];
+                if (input & 0x58D00000)
+                {
+                    finish = 1;
+                    break;
+                }
+#endif
                 continue;
+            }
             if (result == 1 && frame.width == 320 && frame.height == 240 && (!preview.have_frame || frame.number >= preview.held.number))
             {
                 if (preview.have_frame)

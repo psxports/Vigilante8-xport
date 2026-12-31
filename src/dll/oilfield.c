@@ -2,26 +2,12 @@
 #include "game.h"
 #include "oilfield.h"
 
-typedef struct OIL_SPHERE
-{
-    OBJECT object;
-    uint32 fragment_template;
-} OIL_SPHERE;
-
-typedef struct OIL_SPHERE_FRAGMENT
-{
-    OBJECT object;
-    VECTOR3 vel;
-    SVECTOR spin;
-    uint16 spin_scale;
-} OIL_SPHERE_FRAGMENT;
-
-static const OBJECT_TYPE oil_sphere_type = {sizeof(OIL_SPHERE), NULL};
-static const OBJECT_TYPE oil_sphere_fragment_type = {sizeof(OIL_SPHERE_FRAGMENT), NULL};
+const OBJECT_TYPE oil_sphere_type = {sizeof(OIL_SPHERE), NULL};
+const OBJECT_TYPE oil_sphere_fragment_type = {sizeof(OIL_SPHERE_FRAGMENT), NULL};
 static sint32 oil_sphere_fragment_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 static sint32 oil_sphere_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 
-static const OBJECT_HANDLER oil_sphere_fragment_handler = {oil_sphere_fragment_callback};
+const OBJECT_HANDLER oil_sphere_fragment_handler = {oil_sphere_fragment_callback};
 const OBJECT_FACTORY oilfield_sphere_1_factory = {&oil_sphere_type, NULL};
 const OBJECT_HANDLER oilfield_sphere_1_handler = {oil_sphere_callback};
 
@@ -152,35 +138,10 @@ static sint32 oil_sphere_callback(OBJECT *object, uint32 mode, const OBJECT_EVEN
     return 0;
 }
 
-struct PARTICLE_POOL
-{
-    OBJECT *free;
-};
-
-typedef struct OIL_PARTICLE
-{
-    OBJECT object;
-    VECTOR3 vel;
-} OIL_PARTICLE;
-
-typedef struct OIL_EMITTER
-{
-    OBJECT object;
-    uint16 timer, period;
-    uint32 speed_xz, speed_y, speed_z;
-    PARTICLE_POOL *pool;
-} OIL_EMITTER;
-
-typedef struct OIL_PIPE
-{
-    OBJECT object;
-    OBJECT_REF emitter;
-} OIL_PIPE;
-
-static PARTICLE_POOL oil_particles;
-static const OBJECT_TYPE oil_particle_type = {sizeof(OIL_PARTICLE), NULL};
-static const OBJECT_TYPE oil_emitter_type = {sizeof(OIL_EMITTER), NULL};
-static const OBJECT_TYPE oil_pipe_type = {sizeof(OIL_PIPE), NULL};
+PARTICLE_POOL oil_particles;
+const OBJECT_TYPE oil_particle_type = {sizeof(OIL_PARTICLE), NULL};
+const OBJECT_TYPE oil_emitter_type = {sizeof(OIL_EMITTER), NULL};
+const OBJECT_TYPE oil_pipe_type = {sizeof(OIL_PIPE), NULL};
 static const VECTOR3 oil_jet_force = {
     .v = {0, -1024, 4096}
 };
@@ -199,6 +160,9 @@ static const struct
 },
   oil_radial_shape = {{{1, 0}, {{-10240, -262144, -10240}, {10240, 0, 10240}}}, {0, 0}};
 
+const COLLISION_VIEW oil_jet_view = {&oil_jet_shape.box.header, sizeof(oil_jet_shape)};
+const COLLISION_VIEW oil_radial_view = {&oil_radial_shape.box.header, sizeof(oil_radial_shape)};
+
 static void oil_pool_release(void)
 {
     OBJECT *head = oil_particles.free;
@@ -211,7 +175,7 @@ static void oil_build_particle_pool(PARTICLE_POOL *pool, RESOURCE *desc)
     OBJECT *head = NULL, *node;
     sint32 idx;
     FUNCTION_MARKER(0x800402B8, "SLUS_005.10");
-    for (idx = 0; idx < 128; ++idx)
+    for (idx = 0; idx < OIL_PARTICLE_COUNT; ++idx)
     {
         node = object_create_hierarchy(desc, 18, &oil_particle_type, 8);
         node->next = head;
@@ -251,7 +215,7 @@ static sint32 oil_particle_return_callback(OBJECT *object, uint32 mode, const OB
     return -1;
 }
 
-static const OBJECT_HANDLER oil_particle_return_handler = {oil_particle_return_callback};
+const OBJECT_HANDLER oil_particle_return_handler = {oil_particle_return_callback};
 
 static sint32 oil_jet_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -307,7 +271,7 @@ static sint32 oil_jet_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
             VECTOR3 force;
             matrix_rotate_long(&object->matrix, oil_jet_force.v, force.v);
             object_apply_force(&((VEHICLE *)other)->rigid, force.v, object->pos.v);
-            vehicle_start_damage_smoke((VEHICLE *)other);
+            vehicle_start_damage_smoke((VEHICLE *)other, NULL);
         }
     }
     else if (mode == 2)
@@ -317,7 +281,7 @@ static sint32 oil_jet_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *
     return 0;
 }
 
-static const OBJECT_HANDLER oil_jet_handler = {oil_jet_callback};
+const OBJECT_HANDLER oil_jet_handler = {oil_jet_callback};
 
 static sint32 oil_radial_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -370,7 +334,7 @@ static sint32 oil_radial_callback(OBJECT *object, uint32 mode, const OBJECT_EVEN
         if (other->kind == 2)
         {
             object_apply_force(&((VEHICLE *)other)->rigid, oil_radial_force.v, object->pos.v);
-            vehicle_start_damage_smoke((VEHICLE *)other);
+            vehicle_start_damage_smoke((VEHICLE *)other, NULL);
         }
     }
     else if (mode == 2)
@@ -380,7 +344,7 @@ static sint32 oil_radial_callback(OBJECT *object, uint32 mode, const OBJECT_EVEN
     return 0;
 }
 
-static const OBJECT_HANDLER oil_radial_handler = {oil_radial_callback};
+const OBJECT_HANDLER oil_radial_handler = {oil_radial_callback};
 
 static OIL_EMITTER *oil_jet_create(OIL_PIPE *parent)
 {

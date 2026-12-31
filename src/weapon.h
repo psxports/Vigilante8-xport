@@ -2,6 +2,52 @@
 #define WEAPON_H
 
 #include "object.h"
+#include "projectile.h"
+#include "navigation.h"
+
+typedef struct CLOUD_STRIKE
+{
+    OBJECT object;
+    OBJECT_REF impact;
+    uint16 age;
+} CLOUD_STRIKE;
+
+typedef struct CRITTER_PROJECTILE
+{
+    OWNED_PROJECTILE owned;
+    OBJECT_REF target;
+    sint32 target_id;
+    VECTOR3 vel;
+    NAV_PATH_STATE navigation;
+} CRITTER_PROJECTILE;
+
+// buffers retain signed packed-height deltas for exact restoration
+typedef struct QUAKE_EFFECT
+{
+    OBJECT object;
+    OBJECT_REF owner;
+    uint32 tick;
+    sint16 cur[32][32], prev[32][32];
+    uint8 radial[32][32];
+} QUAKE_EFFECT;
+
+// collision routing uses the common owned-projectile prefix
+typedef struct SCATTER_PROJECTILE
+{
+    OWNED_PROJECTILE owned;
+    VECTOR3 vel;
+    uint16 age;
+} SCATTER_PROJECTILE;
+
+typedef struct SWARM_PARTICLE
+{
+    OBJECT object;
+    uint8 lifetime;
+    VECTOR3 vel;
+} SWARM_PARTICLE;
+
+extern const OBJECT_TYPE cloud_strike_type, cloud_impact_type, critter_type;
+extern const OBJECT_TYPE quake_type, quake_impact_type, scatter_projectile_type, swarm_particle_type;
 
 typedef struct WEAPON
 {

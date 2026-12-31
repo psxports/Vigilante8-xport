@@ -17,17 +17,65 @@
 
 static LEVEL_AREA area_head, area_tail;
 
+#if USE_NET
+static LEVEL_AREA *area_sources;
+static uint32 area_source_count;
+
+LEVEL_AREA_VIEW level_area_view(void)
+{
+    return (LEVEL_AREA_VIEW){&area_head, &area_tail, area_source_count};
+}
+
+LEVEL_AREA *level_area_source(uint32 source)
+{
+    LEVEL_AREA *area = area_sources;
+    while (area != NULL)
+    {
+        if (area->net_source == source)
+            return area;
+        area = area->net_next;
+    }
+    return NULL;
+}
+#endif
+
+void level_area_remove(LEVEL_AREA *area)
+{
+    LEVEL_AREA *prev = area->prev, *next = area->next;
+    next->prev = prev;
+    prev->next = next;
+#if USE_NET
+    area->next = area->prev = NULL;
+#else
+    free(area);
+#endif
+}
+
 void level_areas_reset(void)
 {
     area_head.next = &area_tail;
     area_head.prev = NULL;
     area_tail.next = NULL;
     area_tail.prev = &area_head;
+#if USE_NET
+    area_sources = NULL;
+    area_source_count = 0;
+#endif
 }
 
 void level_areas_release(void)
 {
     LEVEL_AREA *area, *next;
+#if USE_NET
+    area = area_sources;
+    while (area != NULL)
+    {
+        next = area->net_next;
+        free(area);
+        area = next;
+    }
+    level_areas_reset();
+#else
     while (area_tail.prev != &area_head)
     {
         area = area_head.next;
@@ -36,6 +84,7 @@ void level_areas_release(void)
         area_head.next = next;
         free(area);
     }
+#endif
 }
 
 void level_area_load(const uint8 *src, uint32 bytes)
@@ -47,6 +96,11 @@ void level_area_load(const uint8 *src, uint32 bytes)
     XASSERT(bytes >= sizeof(words));
     area = malloc(sizeof(*area));
     XASSERT(area != NULL);
+#if USE_NET
+    area->net_source = ++area_source_count;
+    area->net_next = area_sources;
+    area_sources = area;
+#endif
     for (i = 0; i < 7; ++i)
     {
         words[i] = src[i * 2] << 8 | src[i * 2 + 1];
@@ -187,6 +241,35 @@ VEHICLE *vehicle_spawn_by_id(sint32 identifier)
     return vehicle_spawn_src(src, ((sint8)match_state.cars[(identifier < 0 ? ~(uint32)identifier : identifier + 1u)]));
 }
 
+uint32 audio_vehicle_effect(const VEHICLE *owner, uint32 voice, const SOUND_BANK *bank, uint32 sample)
+{
+#if USE_NET
+    if (input_players_active() && input_local_port(~(uint32)owner->rigid.object.id) != 0)
+    {
+        if (bank == audio_playback.main_bank && sample == 21)
+            return 0;
+        return audio_start_voice_at_point(voice, bank, sample, owner->rigid.object.matrix.t);
+    }
+#else
+    (void)owner;
+#endif
+    return audio_start_effect(voice, bank, sample);
+}
+
+#if USE_NET
+static uint32 online_stereo_volume(const VECTOR3 *vector, uint32 len, sint32 volume)
+{
+    sint32 pan = len ? (sint32)((sint64)vector->x * 4096 / len) : 0;
+    if (pan < -4096)
+        pan = -4096;
+    if (pan > 4096)
+        pan = 4096;
+    uint32 left = (uint32)((4096 - pan) * volume / 8192);
+    uint32 right = (uint32)((4096 + pan) * volume / 8192);
+    return left | (right << 16);
+}
+#endif
+
 static sint32 load_sound_attenuation(uint32 len)
 {
     return (sint32)((uint32)((sint16)audio_settings.effects_volume) << 9) / ((sint32)(len + 0x200000) / 4096);
@@ -205,6 +288,10 @@ static uint32 pos_volume_stereo(const VECTOR3 *vector)
     sint32 volume = load_sound_attenuation(len);
     sint32 shift;
     sint32 pan = 0;
+#if USE_NET
+    if (input_players_active())
+        return online_stereo_volume(vector, len, volume);
+#endif
     xport_gte_write_data(30, len);
     shift = xport_gte_read_data(31) - 1;
     if (shift > 12)
@@ -272,6 +359,10 @@ static uint32 loop_volume_stereo(const VECTOR3 *vector)
     if (len > 0x1FFFFF)
         return 0;
     volume = (sint32)((sint32)(0x200000u - len) / 4096 * (uint32)((sint16)audio_settings.effects_volume)) / 512;
+#if USE_NET
+    if (input_players_active())
+        return online_stereo_volume(vector, len, volume);
+#endif
     pan = len != 0 ? (vector->x * 4096 / len) : 0;
     return (sint32)((4096 - (uint32)pan) * volume) / 8192 | (uint32)((sint32)(((uint32)pan + 4096) * volume) / 8192) << 16;
 }

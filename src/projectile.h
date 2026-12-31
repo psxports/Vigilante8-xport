@@ -18,6 +18,13 @@ typedef struct PROJECTILE
     sint16 timer[2];
 } PROJECTILE;
 
+typedef struct MINE_PARTICLE
+{
+    OBJECT object;
+    VECTOR3 vel;
+} MINE_PARTICLE;
+
+extern const OBJECT_TYPE mine_particle_type;
 extern const OBJECT_TYPE projectile_type;
 
 PROJECTILE *projectile_create(OBJECT *owner, OBJECT *weapon, uint32 kind, OBJECT *effect);

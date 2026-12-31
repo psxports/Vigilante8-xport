@@ -91,12 +91,25 @@ struct OBJECT
     OBJECT_REF *references, *owned_references;
     OBJECT *release_next;
     uint32 release_queued;
+#if USE_NET
+    uint32 net_id;
+    // immutable damage author marker and optional human token, independent of body/slot reuse
+    uint32 net_owner, net_token;
+#endif
     HD_TRANSFORM hd_transform;
     float hd_previous_extent, hd_current_extent;
     uint64 hd_capture_tick;
 };
 
 extern const OBJECT_TYPE object_base_type;
+
+typedef struct DAMAGE_STAGE_TIMER
+{
+    OBJECT object;
+    OBJECT_REF owner;
+} DAMAGE_STAGE_TIMER;
+
+extern const OBJECT_TYPE damage_stage_timer_type;
 
 typedef struct TERRAIN_SURFACE TERRAIN_SURFACE;
 typedef struct COLLISION_CONTACT COLLISION_CONTACT;
@@ -252,11 +265,18 @@ MATRIX *object_template_matrix(MATRIX *dst, const OBJECT_TEMPLATE *desc);
 
 #define OBJECT_REMOVE_CONSUMED 0x80000000u
 
+#if USE_NET
+void object_inherit_credit(OBJECT *object, const OBJECT *source);
+#endif
 void object_ref_set(OBJECT_REF *reference, OBJECT *owner, OBJECT *target);
 void object_ref_clear(OBJECT_REF *reference);
 
 void object_borrow_begin(void);
 void object_borrow_end(void);
+#if USE_NET
+sint32 object_checkpoint_ready(void);
+uint32 object_nodes_available(void);
+#endif
 
 void object_dispose(OBJECT *object);
 void object_destroy(OBJECT *object);

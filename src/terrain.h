@@ -5,6 +5,7 @@
 #include "psx.h"
 #include "fixed_math.h"
 #include "texture.h"
+#include "object.h"
 
 typedef struct TERRAIN_ZONE
 {
@@ -44,9 +45,31 @@ enum
 typedef struct TERRAIN_WATER_ANIMATION
 {
     TERRAIN_SURFACE frame[TERRAIN_WATER_FRAMES][TERRAIN_WATER_SURFACES];
+#if USE_NET
+    TERRAIN_SURFACE_CORNER original[TERRAIN_WATER_SURFACES][4];
+#endif
 } TERRAIN_WATER_ANIMATION;
 
 typedef uint8 TERRAIN_SURFACE_LAYOUT_CHECK[sizeof(TERRAIN_SURFACE) == 32 && offsetof(TERRAIN_SURFACE, properties) == 16 && offsetof(TERRAIN_SURFACE, alternate) == 30 ? 1 : -1];
+
+enum
+{
+    TERRAIN_DEFORM_CELL_COUNT = 25,
+    TERRAIN_DEFORM_RADIUS = 0x20000
+};
+
+typedef struct TERRAIN_DEFORMATION
+{
+    OBJECT object;
+    uint16 delta[TERRAIN_DEFORM_CELL_COUNT];
+    struct TERRAIN_DEFORMATION *next, **back;
+} TERRAIN_DEFORMATION;
+
+extern const OBJECT_TYPE terrain_deform_type;
+
+#if USE_NET
+TERRAIN_DEFORMATION **terrain_deform_head(void);
+#endif
 
 void terrain_deform(uint32 x, uint32 z, sint32 intensity);
 void terrain_deform_reset(void);

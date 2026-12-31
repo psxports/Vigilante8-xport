@@ -1,11 +1,12 @@
 #include "game.h"
 #include "vehicle.h"
+#include "online_game.h"
 
 static sint32 vehicle_wreck_countdown_callback(OBJECT *base, uint32 mode, const OBJECT_EVENT *event);
 static sint32 vehicle_shield_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event);
 static void vehicle_start_wreck_countdown(VEHICLE *object);
-static const OBJECT_HANDLER wreck_countdown_handler = {vehicle_wreck_countdown_callback};
-static const OBJECT_HANDLER shield_handler = {vehicle_shield_callback};
+const OBJECT_HANDLER wreck_countdown_handler = {vehicle_wreck_countdown_callback};
+const OBJECT_HANDLER shield_handler = {vehicle_shield_callback};
 
 uint32 vehicle_apply_damage(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode)
 {
@@ -69,6 +70,27 @@ uint32 vehicle_apply_damage(VEHICLE *object, sint32 damage, const sint32 *point,
     return 0;
 }
 
+uint32 vehicle_damage_from(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode, const OBJECT *source)
+{
+#if USE_NET
+    uint32 health = object->rigid.object.counter;
+#endif
+    uint32 result = vehicle_apply_damage(object, damage, point, mode);
+#if USE_NET
+    if (online_game_active() && health && !object->rigid.object.counter)
+        online_game_hit(object, source);
+#endif
+    return result;
+}
+
+uint32 vehicle_hit_from(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode, const OBJECT *source)
+{
+    if (object->timer[VEHICLE_TIMER_VULNERABILITY] == 0)
+        return vehicle_damage_from(object, damage, point, mode, source);
+    vehicle_show_shield(object);
+    return 0;
+}
+
 uint32 vehicle_apply_damage_if_vulnerable(VEHICLE *object, sint32 damage, const sint32 *point, uint32 mode)
 {
     FUNCTION_MARKER(0x8002C958, "SLUS_005.10");
@@ -112,6 +134,10 @@ static void vehicle_start_wreck_countdown(VEHICLE *object)
     object_schedule(base, 300);
     base->handler = &wreck_countdown_handler;
     base->counter = 0;
+#if USE_NET
+    if (online_game_active())
+        online_game_untarget(object);
+#endif
     object->controls.throttle = 0;
     object->controls.gear = 0;
     audio_stop_voice(object->aux_voice, 0);

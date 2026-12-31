@@ -3,18 +3,8 @@
 #include "game.h"
 #include "weapon.h"
 
-/* buffers retain signed packed-height deltas for exact restoration */
-typedef struct QUAKE_EFFECT
-{
-    OBJECT object;
-    VEHICLE *owner;
-    uint32 tick;
-    sint16 cur[32][32], prev[32][32];
-    uint8 radial[32][32];
-} QUAKE_EFFECT;
-
-static const OBJECT_TYPE quake_type = {sizeof(QUAKE_EFFECT), NULL};
-static const OBJECT_TYPE quake_impact_type = {sizeof(OWNED_PROJECTILE), NULL};
+const OBJECT_TYPE quake_type = {sizeof(QUAKE_EFFECT), NULL};
+const OBJECT_TYPE quake_impact_type = {sizeof(OWNED_PROJECTILE), NULL};
 
 static sint32 quake_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -52,30 +42,33 @@ static sint32 quake_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *ev
     }
     if (mode != 0)
         return 0;
-    owner = quake->owner;
-    if ((sint32)quake->tick < 60)
+    owner = (VEHICLE *)quake->owner.object;
+    if (owner != NULL)
     {
-        owner->controls.throttle = -(owner->controls.throttle_limit * 2);
-    }
-    wheel1 = (VEHICLE_WHEEL *)owner->nodes[VEHICLE_NODE_WHEEL_1];
-    if (wheel1 != 0)
-    {
-        wheel0 = (VEHICLE_WHEEL *)owner->nodes[VEHICLE_NODE_WHEEL_0];
-        if (wheel0 != 0)
+        if ((sint32)quake->tick < 60)
         {
-            if ((sint32)quake->tick < 15 || (sint32)quake->tick - 30u < 15)
+            owner->controls.throttle = -(owner->controls.throttle_limit * 2);
+        }
+        wheel1 = (VEHICLE_WHEEL *)owner->nodes[VEHICLE_NODE_WHEEL_1];
+        if (wheel1 != 0)
+        {
+            wheel0 = (VEHICLE_WHEEL *)owner->nodes[VEHICLE_NODE_WHEEL_0];
+            if (wheel0 != 0)
             {
-                val = wheel0->rest_y;
-                val += 768;
-                wheel0->rest_y = val;
-                wheel1->rest_y = val;
-            }
-            else if ((sint32)quake->tick < 30 || (sint32)quake->tick - 45u < 15)
-            {
-                val = wheel0->rest_y;
-                val -= 768;
-                wheel0->rest_y = val;
-                wheel1->rest_y = val;
+                if ((sint32)quake->tick < 15 || (sint32)quake->tick - 30u < 15)
+                {
+                    val = wheel0->rest_y;
+                    val += 768;
+                    wheel0->rest_y = val;
+                    wheel1->rest_y = val;
+                }
+                else if ((sint32)quake->tick < 30 || (sint32)quake->tick - 45u < 15)
+                {
+                    val = wheel0->rest_y;
+                    val -= 768;
+                    wheel0->rest_y = val;
+                    wheel1->rest_y = val;
+                }
             }
         }
     }
@@ -99,7 +92,10 @@ static sint32 quake_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *ev
         created->handler = &effect_ground_handler;
         created->counter = 15;
         child->handler = &object_forward_parent_handler;
-        object_ref_set(&impact->owner, created, &owner->rigid.object);
+        object_ref_set(&impact->owner, created, owner != NULL ? &owner->rigid.object : NULL);
+#if USE_NET
+        object_inherit_credit(created, object);
+#endif
         object_activate(created);
         voice = audio_find_voice();
         audio_play_at_point(voice, object->res->sound_bank, 1, object->pos.v);
@@ -165,7 +161,7 @@ static sint32 quake_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *ev
     return -1;
 }
 
-static const OBJECT_HANDLER quake_handler = {quake_callback};
+const OBJECT_HANDLER quake_handler = {quake_callback};
 
 static sint32 weapon_quake_callback(OBJECT *weapon, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -187,11 +183,14 @@ static sint32 weapon_quake_callback(OBJECT *weapon, uint32 mode, const OBJECT_EV
             if ((owner->rigid.object.flags & 0x200000) == 0)
             {
                 voice = audio_find_voice();
-                audio_start_effect(voice, audio_playback.main_bank, 21);
+                audio_vehicle_effect(owner, voice, audio_playback.main_bank, 21);
                 return 180;
             }
             effect = (QUAKE_EFFECT *)object_allocate(&quake_type);
-            effect->owner = owner;
+            object_ref_set(&effect->owner, &effect->object, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(&effect->object, &owner->rigid.object);
+#endif
             effect->object.id = owner->rigid.object.id;
             effect->object.handler = &quake_handler;
             effect->object.res = weapon->res;
@@ -199,7 +198,7 @@ static sint32 weapon_quake_callback(OBJECT *weapon, uint32 mode, const OBJECT_EV
             effect->object.flags = 160;
             object_activate(&effect->object);
             voice = audio_find_voice();
-            audio_start_effect(voice, weapon->res->sound_bank, 0);
+            audio_vehicle_effect(owner, voice, weapon->res->sound_bank, 0);
             --weapon->counter;
             ++game_flow.special_effect_count;
             if (weapon->counter == 0)

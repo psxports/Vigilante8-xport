@@ -52,6 +52,9 @@ typedef struct RESOURCE
     RESOURCE_DATA bin;
     RESOURCE_DATA anim;
     SOUND_BANK *sound_bank;
+#if USE_NET
+    SOUND_BANK *engine_bank;
+#endif
     uint32 model_count;
     RESOURCE_MODEL *models;
     uint32 col_shape_count;

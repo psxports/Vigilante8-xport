@@ -102,7 +102,7 @@ static sint32 weapon_knockback_callback(OBJECT *weapon, uint32 mode, const OBJEC
             {
                 weapon->flags |= 0x20000;
                 voice = audio_find_voice();
-                audio_start_effect(voice, weapon->res->sound_bank, 1);
+                audio_vehicle_effect(owner, voice, weapon->res->sound_bank, 1);
             }
             voice = audio_find_voice();
             audio_play_at_point(voice, weapon->res->sound_bank, 0, shot->pos.v);
@@ -175,6 +175,9 @@ static sint32 weapon_stun_mine_callback(OBJECT *weapon, uint32 mode, const OBJEC
             shot->kind = 7;
             shot->counter = (random_next() & 1) + 1;
             object_ref_set(&projectile->owned.owner, shot, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(shot, &owner->rigid.object);
+#endif
             if (desc != 0)
             {
                 object_compose_template_matrix(&shot->matrix, weapon, desc, NULL);
@@ -200,7 +203,7 @@ static sint32 weapon_stun_mine_callback(OBJECT *weapon, uint32 mode, const OBJEC
                 voice = audio_find_voice();
                 res = weapon->res;
                 bank = res->sound_bank;
-                audio_start_effect(voice, bank, 0);
+                audio_vehicle_effect(owner, voice, bank, 0);
             }
             count = weapon->counter - 1;
             weapon->counter = count;
@@ -312,6 +315,9 @@ static sint32 weapon_smoke_shell_callback(OBJECT *weapon, uint32 mode, const OBJ
             shot->flags = 0x01800094;
             projectile->timer[0] = 60;
             object_ref_set(&projectile->owned.owner, shot, &owner->rigid.object);
+#if USE_NET
+            object_inherit_credit(shot, &owner->rigid.object);
+#endif
             for (i = 0; i < 3; ++i)
             {
                 vel = owner->rigid.vel.v[i];
@@ -334,7 +340,7 @@ static sint32 weapon_smoke_shell_callback(OBJECT *weapon, uint32 mode, const OBJ
                 voice = audio_find_voice();
                 res = weapon->res;
                 bank = res->sound_bank;
-                audio_start_effect(voice, bank, 0);
+                audio_vehicle_effect(owner, voice, bank, 0);
             }
             --weapon->counter;
             if (weapon->counter == 0)

@@ -19,6 +19,8 @@ extern HUD_MESSAGE hud_messages[3];
 
 uint32 hud_message_show_at(const char *text, uint32 player, uint32 x, uint32 y);
 uint32 hud_message_center(uint32 player, const char *text);
+uint32 hud_message_player(sint32 identifier, const char *text);
+// null ordering advances the message without drawing
 uint32 hud_message_draw(HUD_MESSAGE *message, FONT *font, uint32 *ordering, uint32 ticks);
 
 uint32 hud_load_assets(void);

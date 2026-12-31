@@ -18,6 +18,9 @@ PROJECTILE *projectile_create(OBJECT *owner, OBJECT *weapon, uint32 kind, OBJECT
     object->flags = 0x800000;
     object->kind = 7;
     object->id = owner->id;
+#if USE_NET
+    object_inherit_credit(object, owner);
+#endif
     if (desc != NULL)
         object_compose_template_matrix(&object->matrix, weapon, desc, NULL);
     else
@@ -350,7 +353,7 @@ static sint32 projectile_attached_callback(OBJECT *object, uint32 mode, const OB
     audio_play_at_point(voice, table, 54, object->matrix.t);
     effect_spawn_at(object->matrix.t, 16);
     parent = object_parent(object);
-    vehicle_apply_damage_if_vulnerable((VEHICLE *)parent, -40, object->matrix.t, 1);
+    vehicle_hit_from((VEHICLE *)parent, -40, object->matrix.t, 1, object);
     object_free_active_tree(object_detach(object));
     return -1;
 }
@@ -650,13 +653,7 @@ PROJECTILE *projectile_spawn_mine(OBJECT *weapon, VEHICLE *owner, sint16 kind, c
 
 const OBJECT_HANDLER projectile_mine_handler = {projectile_mine_callback};
 
-typedef struct MINE_PARTICLE
-{
-    OBJECT object;
-    VECTOR3 vel;
-} MINE_PARTICLE;
-
-static const OBJECT_TYPE mine_particle_type = {sizeof(MINE_PARTICLE), NULL};
+const OBJECT_TYPE mine_particle_type = {sizeof(MINE_PARTICLE), NULL};
 
 static sint32 mine_particle_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -676,7 +673,7 @@ static sint32 mine_particle_callback(OBJECT *object, uint32 mode, const OBJECT_E
     return 0;
 }
 
-static const OBJECT_HANDLER mine_particle_handler = {mine_particle_callback};
+const OBJECT_HANDLER mine_particle_handler = {mine_particle_callback};
 
 static sint32 mine_child_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -720,7 +717,7 @@ static sint32 mine_child_callback(OBJECT *object, uint32 mode, const OBJECT_EVEN
     return 0;
 }
 
-static const OBJECT_HANDLER mine_child_handler = {mine_child_callback};
+const OBJECT_HANDLER mine_child_handler = {mine_child_callback};
 
 static sint32 projectile_pull_mine_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -828,7 +825,12 @@ static sint32 projectile_cluster_mine_callback(OBJECT *object, uint32 mode, cons
     effect_flash_at(object->matrix.t, 0x08FFFFFF);
     voice = audio_find_voice();
     table = audio_playback.main_bank;
-    audio_start_effect(voice, table, 22);
+#if USE_NET
+    if (input_players_active())
+        audio_start_voice_at_point(voice, table, 22, object->matrix.t);
+    else
+#endif
+        audio_start_effect(voice, table, 22);
     count = 0;
     if (object->counter != 0)
     {
@@ -836,6 +838,9 @@ static sint32 projectile_cluster_mine_callback(OBJECT *object, uint32 mode, cons
         {
             created = object_create_hierarchy(object->res, 15, &projectile_type, 0);
             mine = (PROJECTILE *)created;
+#if USE_NET
+            object_inherit_credit(created, object);
+#endif
             created->kind = 7;
             created->id = event->contact->object->id;
             created->pos = object->pos;
@@ -892,6 +897,9 @@ static sint32 projectile_trail_callback(OBJECT *object, uint32 mode, const OBJEC
         copy->timer[0] = projectile->timer[0] - 1;
         copy->vel = projectile->vel;
         object_ref_set(&copy->owned.owner, created, projectile->owned.owner.object);
+#if USE_NET
+        object_inherit_credit(created, object);
+#endif
         memmove(&created->matrix, &object->matrix, sizeof(created->matrix));
         matrix_transform_long(&object->matrix, desc->pos.v, created->matrix.t);
         return 0;
@@ -1070,7 +1078,7 @@ static sint32 fragment_blast_callback(OBJECT *object, uint32 mode, const OBJECT_
         force.y = target->matrix.t[1] - object->matrix.t[1];
         force.z = (target->matrix.t[2] - object->matrix.t[2]) * 2;
         object_apply_force(&vehicle->rigid, force.v, object->matrix.t);
-        vehicle_apply_damage_if_vulnerable(vehicle, -object->counter, effect_origin.v, 1);
+        vehicle_hit_from(vehicle, -object->counter, effect_origin.v, 1, object);
         effect_flash_at(object->matrix.t, 0x08404040);
         object->flags |= 32;
     }
@@ -1082,7 +1090,7 @@ static sint32 fragment_blast_callback(OBJECT *object, uint32 mode, const OBJECT_
     return 0;
 }
 
-static const OBJECT_HANDLER fragment_blast_handler = {fragment_blast_callback};
+const OBJECT_HANDLER fragment_blast_handler = {fragment_blast_callback};
 
 static sint32 projectile_fragment_callback(OBJECT *object, uint32 mode, const OBJECT_EVENT *event)
 {
@@ -1103,6 +1111,9 @@ static sint32 projectile_fragment_callback(OBJECT *object, uint32 mode, const OB
             return 0;
         effect = effect_ground_at(object->matrix.t, 0, 100);
         effect->handler = &fragment_blast_handler;
+#if USE_NET
+        object_inherit_credit(effect, object);
+#endif
         effect->flags |= 0x110;
         voice = audio_find_voice();
         table = audio_playback.main_bank;
@@ -1157,7 +1168,7 @@ static sint32 projectile_smoke_shell_callback(OBJECT *object, uint32 mode, const
         {
             vehicle = (VEHICLE *)target;
             effect_flash_at(target->matrix.t, 0x080000FF);
-            vehicle_start_damage_smoke(vehicle);
+            vehicle_start_damage_smoke(vehicle, object);
         }
         object_remove_with_level_event(object, 0);
         return -1;

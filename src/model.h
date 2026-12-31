@@ -145,6 +145,10 @@ typedef struct MODEL
     uint32 material_count;
     TEXTURE **materials;
     HD_MODEL_STATE *hd;
+#if USE_NET
+    RESOURCE *net_resource;
+    uint32 net_index;
+#endif
 } MODEL;
 
 MODEL *model_create(RESOURCE *res, uint32 idx);

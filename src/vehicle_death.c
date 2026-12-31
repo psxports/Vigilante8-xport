@@ -1,5 +1,6 @@
 #include "game.h"
 #include "vehicle.h"
+#include "online_game.h"
 
 void vehicle_destroy(VEHICLE *object)
 {
@@ -32,6 +33,13 @@ void vehicle_destroy(VEHICLE *object)
     carrier = audio_stop_voice(object->rigid.object.voice, 0xFFFFBFFF);
     audio_stop_voice(object->aux_voice, carrier);
     navigation_release_path(&object->navigation);
+#if USE_NET
+    if (online_game_active())
+    {
+        online_game_death(object);
+        return;
+    }
+#endif
     if (object->rigid.object.id > 0)
     {
         count = match_result.event_count;
@@ -165,7 +173,7 @@ static sint32 vehicle_wreck_callback(OBJECT *base, uint32 mode, const OBJECT_EVE
 
 const OBJECT_HANDLER vehicle_wreck_handler = {vehicle_wreck_callback};
 
-void vehicle_start_damage_smoke(VEHICLE *object)
+void vehicle_start_damage_smoke(VEHICLE *object, const OBJECT *source)
 {
     PARTICLE_EMITTER *effect;
     RESOURCE *asset;
@@ -178,6 +186,9 @@ void vehicle_start_damage_smoke(VEHICLE *object)
         return;
     effect = (PARTICLE_EMITTER *)object_allocate(&particle_emitter_type);
     effect->object.handler = &particle_damage_handler;
+#if USE_NET
+    object_inherit_credit(&effect->object, source);
+#endif
     effect->object.extent = 0x10000;
     effect->object.matrix.t[2] = 0;
     effect->object.matrix.t[1] = 0;

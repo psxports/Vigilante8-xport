@@ -137,7 +137,8 @@ typedef enum SHELL_MENU_ACTION
     SHELL_MENU_COOPERATIVE = 3,
     SHELL_MENU_OPTIONS = 4,
     SHELL_MENU_SINGLE_PAGE = 5,
-    SHELL_MENU_MULTI_PAGE = 6
+    SHELL_MENU_MULTI_PAGE = 6,
+    SHELL_MENU_ONLINE = 7
 } SHELL_MENU_ACTION;
 
 typedef struct SHELL_MAIN_ITEM
@@ -148,7 +149,7 @@ typedef struct SHELL_MAIN_ITEM
 
 typedef struct SHELL_MENU_TEXT
 {
-    SHELL_MAIN_ITEM main[7];
+    SHELL_MAIN_ITEM main[7 + USE_NET];
     const uint8 *opponent[4];
     const uint8 *location_title;
     const uint8 *quest_title;
@@ -204,7 +205,8 @@ typedef enum SHELL_OPTION_ACTION
     SHELL_OPTION_AUDIO = 5,
     SHELL_OPTION_SCREEN = 6,
     SHELL_OPTION_CREDITS = 7,
-    SHELL_OPTION_LOAD = 8
+    SHELL_OPTION_LOAD = 8,
+    SHELL_OPTION_NICKNAME = 9
 } SHELL_OPTION_ACTION;
 
 typedef struct SHELL_OPTION_ITEM
@@ -213,7 +215,12 @@ typedef struct SHELL_OPTION_ITEM
     SHELL_OPTION_ACTION action;
 } SHELL_OPTION_ITEM;
 
-extern const SHELL_OPTION_ITEM shell_option_items[9];
+enum
+{
+    SHELL_OPTION_COUNT = 9 + USE_NET
+};
+
+extern const SHELL_OPTION_ITEM shell_option_items[SHELL_OPTION_COUNT];
 extern const uint8 shell_options_cursor[];
 extern const PSX_RECT shell_footer_lines[2];
 
@@ -409,6 +416,7 @@ uint32 shell_select_cooperative_cars(uint32 excluded);
 void shell_show_options(void);
 
 uint32 shell_draw_footer(uint32 count, const uint8 *const *text);
+void shell_draw_footer_font(FONT *font, uint32 count, const uint8 *const *text);
 
 uint32 shell_clear_scr(void);
 uint32 shell_select_quest(uint32 character);

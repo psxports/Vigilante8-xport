@@ -19,6 +19,7 @@
 #include "game.h"
 #include "psx_spu.h"
 #include "psx.h"
+#include "online_game.h"
 
 static uint32 vehicle_cycle_weapon(VEHICLE *object, uint32 dir);
 static OBJECT *vehicle_cycle_target(VEHICLE *object, OBJECT *prev);
@@ -88,8 +89,11 @@ static uint32 vehicle_update_audio(VEHICLE *object)
             delta = 128;
         pitch = (uint32)object->engine_pitch + delta;
         object->engine_pitch = pitch;
-        spu_mmio_write(NULL, base + 4, 2, (uint16)pitch, 3);
-        input = &pad_input[(uintptr) ~(uint32)(sint32)(sint16)(uint16)object->rigid.object.id];
+#if USE_NET
+        if (!online_game_replaying())
+#endif
+            spu_mmio_write(NULL, base + 4, 2, (uint16)pitch, 3);
+        input = input_player(~(uint32)object->rigid.object.id);
         gain = object->engine_gain;
         if ((input->buttons & 0x100) != 0)
         {
@@ -106,9 +110,15 @@ static uint32 vehicle_update_audio(VEHICLE *object)
         object->engine_gain = gain;
         volume = audio_pos_volume(object->rigid.object.matrix.t);
         gain = object->engine_gain;
-        spu_mmio_write(NULL, base, 2, (uint16)(control_product(volume & 0xFFFF, gain) / 4096), 3);
+#if USE_NET
+        if (!online_game_replaying())
+#endif
+            spu_mmio_write(NULL, base, 2, (uint16)(control_product(volume & 0xFFFF, gain) / 4096), 3);
         gain = object->engine_gain;
-        spu_mmio_write(NULL, base + 2, 2, (uint16)(control_product((sint32)volume >> 16, gain) / 4096), 3);
+#if USE_NET
+        if (!online_game_replaying())
+#endif
+            spu_mmio_write(NULL, base + 2, 2, (uint16)(control_product((sint32)volume >> 16, gain) / 4096), 3);
     }
     if ((object->rigid.object.flags & 0x400000) != 0)
     {
@@ -137,7 +147,7 @@ static uint32 vehicle_update_audio(VEHICLE *object)
                 object->rigid.object.flags = flags | 0x80000;
                 voice = audio_find_voice();
                 samples = audio_playback.main_bank;
-                audio_play_at_point(voice, samples, ((random_next() & 1) != 0 ? 25 : 26), object->rigid.object.matrix.t);
+                audio_play_at_point(voice, samples, ((random_sound() & 1) != 0 ? 25 : 26), object->rigid.object.matrix.t);
             }
             goto update_auxiliary_voice;
         }
@@ -153,14 +163,25 @@ update_auxiliary_voice:
         pitch = (sint32)(uint32)object->speed / 2;
         result = pitch < 768;
         if (pitch < 768)
-            spu_mmio_write(NULL, base, 4, 0, 15);
+        {
+#if USE_NET
+            if (!online_game_replaying())
+#endif
+                spu_mmio_write(NULL, base, 4, 0, 15);
+        }
         else
         {
             result = pitch < 3072;
             if (pitch > 3072)
                 pitch = 3072;
-            spu_mmio_write(NULL, base + 4, 2, (uint16)pitch, 3);
-            spu_mmio_write(NULL, base, 4, volume, 15);
+#if USE_NET
+            if (!online_game_replaying())
+#endif
+                spu_mmio_write(NULL, base + 4, 2, (uint16)pitch, 3);
+#if USE_NET
+            if (!online_game_replaying())
+#endif
+                spu_mmio_write(NULL, base, 4, volume, 15);
         }
     }
     return result;
@@ -186,7 +207,7 @@ static void vehicle_update_sel_weapon(VEHICLE *object, uint32 firing)
         weapon->id = result;
         if (object->rigid.object.id > 0 && (weapon->flags & 0x40000) == 0)
         {
-            delay = (uint32)(2 - ((sint8)game_options.difficulty)) << ((object->rigid.object.flags & 0x40000) != 0 ? 5 : 6);
+            delay = (uint32)(2 - ((sint8)game_difficulty())) << ((object->rigid.object.flags & 0x40000) != 0 ? 5 : 6);
             weapon->id = weapon->id + delay + ((sint32)(random_next() * delay) >> 15);
         }
     }
@@ -212,6 +233,10 @@ uint32 weapons_apply_controls(VEHICLE *object, PAD_INPUT *input)
     owner_event.val_kind = OBJECT_EVENT_OBJECT;
     owner_event.val.object = &object->rigid.object;
     charge_event.val_kind = OBJECT_EVENT_SCALAR;
+    sint32 feedback = 1;
+#if USE_NET
+    feedback = !input_players_active() || input_local_port(~(uint32)object->rigid.object.id) == 0;
+#endif
     buttons = input->buttons;
     reversed = (buttons & 0x40) != 0 ? 0x20000000 : 0;
     if ((object->rigid.object.flags & 0x20000000) != reversed)
@@ -220,17 +245,24 @@ uint32 weapons_apply_controls(VEHICLE *object, PAD_INPUT *input)
         target = object->nodes[VEHICLE_NODE_WEAPON_MOUNT];
         target->rot.y = reversed != 0 ? 2048 : 0;
         camera = object->camera;
-        camera->yaw = reversed != 0 ? 2048 : 0;
-        camera = object->camera;
-        camera->prev_range = 0u - camera->prev_range;
+#if USE_NET
+        if (!input_players_active() || (input_local_port(~(uint32)object->rigid.object.id) == 0 && camera != NULL))
+#endif
+        {
+            camera->yaw = reversed != 0 ? 2048 : 0;
+            camera->prev_range = 0u - camera->prev_range;
+        }
         object_update_matrix(object->nodes[VEHICLE_NODE_WEAPON_MOUNT]);
     }
     if ((buttons & 0x180000) != 0)
     {
         result = vehicle_cycle_weapon(object, (buttons & 0x80000) != 0 ? 1 : 0xFFFFFFFF);
         object->rigid.object.flags &= ~0x10000000;
-        voice = audio_find_voice();
-        audio_start_effect(voice, audio_playback.main_bank, result != 0 ? 22 : 21);
+        if (feedback)
+        {
+            voice = audio_find_voice();
+            audio_start_effect(voice, audio_playback.main_bank, result != 0 ? 22 : 21);
+        }
         if (result != 0)
         {
             weapon = object->nodes[VEHICLE_NODE_WEAPON_0 + object->controls.sel_weapon];
@@ -252,10 +284,13 @@ uint32 weapons_apply_controls(VEHICLE *object, PAD_INPUT *input)
         object_ref_set(&object->target, &object->rigid.object, vehicle_cycle_target(object, target));
         object->controls.target_lock_timer = 0;
         object->rigid.object.flags |= 0x10000000;
-        voice = audio_find_voice();
-        audio_start_effect(voice, audio_playback.main_bank, 22);
+        if (feedback)
+        {
+            voice = audio_find_voice();
+            audio_start_effect(voice, audio_playback.main_bank, 22);
+        }
     }
-    if ((buttons & 0x40000) != 0)
+    if (feedback && (buttons & 0x40000) != 0)
     {
         weapon = object->nodes[VEHICLE_NODE_WEAPON_0 + object->controls.sel_weapon];
         if (weapon == 0 || weapon->id != 0)
@@ -279,8 +314,11 @@ uint32 weapons_apply_controls(VEHICLE *object, PAD_INPUT *input)
             status = callback != 0 ? object_event(callback, weapon, 9, &charge_event) : 0;
             if (status == 0)
                 continue;
-            voice = audio_find_voice();
-            audio_start_voice_at_point(voice, audio_playback.main_bank, status < 0 ? 21 : 42, object->rigid.object.matrix.t);
+            if (status > 0 || feedback)
+            {
+                voice = audio_find_voice();
+                audio_start_voice_at_point(voice, audio_playback.main_bank, status < 0 ? 21 : 42, object->rigid.object.matrix.t);
+            }
             if (status > 0)
                 object->controls.special_cooldown = status;
             input->dir_history = 0;
@@ -310,12 +348,12 @@ static uint32 vehicle_update_burnout(VEHICLE *object, uint32 controls)
                 col_apply_impulse(&object->rigid, vehicle_burnout_impulse.v, vehicle_burnout_point.v);
                 object->controls.burnout_count = (uint8)-39;
                 voice = audio_find_voice();
-                audio_play_at_point(voice, audio_playback.main_bank, ((random_next() & 1) != 0 ? 28 : 27), object->rigid.object.matrix.t);
+                audio_play_at_point(voice, audio_playback.main_bank, ((random_sound() & 1) != 0 ? 28 : 27), object->rigid.object.matrix.t);
             }
             if (object->speed < 2288)
             {
                 voice = audio_find_voice();
-                audio_play_at_point(voice, audio_playback.main_bank, ((random_next() & 1) != 0 ? 28 : 27), object->rigid.object.matrix.t);
+                audio_play_at_point(voice, audio_playback.main_bank, ((random_sound() & 1) != 0 ? 28 : 27), object->rigid.object.matrix.t);
             }
         }
         counter = (uint8)object->controls.burnout_count;
@@ -350,7 +388,12 @@ static uint32 vehicle_update_special_voice(VEHICLE *object, uint32 controls)
             object->rigid.object.voice = audio_find_voice();
             voice = object->rigid.object.voice;
         }
-        table = res_library[15u - object->rigid.object.id]->sound_bank;
+#if USE_NET
+        if (input_players_active())
+            table = object->rigid.object.res->engine_bank;
+        else
+#endif
+            table = res_library[15u - object->rigid.object.id]->sound_bank;
         audio_start_voice(voice, table, 0, 0, 0);
         voice = audio_find_voice();
         table = audio_playback.main_bank;
@@ -573,14 +616,22 @@ static uint32 drive_apply_controls(VEHICLE *object, const PAD_INPUT *input)
     else
     {
         val = input->axes.val[2] - 128;
-        if (val >= 33 || val <= -33)
+        if ((val >= 33 || val <= -33) && object->camera != NULL
+#if USE_NET
+            && (!input_players_active() || input_local_port(~(uint32)object->rigid.object.id) < 2)
+#endif
+        )
         {
             camera = object->camera;
             raw = (uint16)camera->yaw;
             camera->yaw = raw - val / 4;
         }
         val = input->axes.val[3] - 128;
-        if (val >= 33 || val <= -33)
+        if ((val >= 33 || val <= -33) && object->camera != NULL
+#if USE_NET
+            && (!input_players_active() || input_local_port(~(uint32)object->rigid.object.id) < 2)
+#endif
+        )
         {
             camera = object->camera;
             delta = camera->range + (uint32)(3051 * val / 128);
@@ -692,6 +743,10 @@ static void control_transform_pos(const sint32 *pos, sint32 *output)
 void vehicle_update_auto_target(VEHICLE *object, uint32 clear)
 {
     const MATRIX *matrix;
+#if USE_NET
+    MATRIX aim;
+    uint32 axis;
+#endif
     OBJECT_NODE *node, *next;
     OBJECT *candidate, *nearest = NULL, *sel = NULL, *prev;
     uint32 minimum = 0xFFFFFFFF, distance, gte_word0, gte_word1, gte_word2;
@@ -704,6 +759,23 @@ void vehicle_update_auto_target(VEHICLE *object, uint32 clear)
     VECTOR3 t;
     FUNCTION_MARKER(0x8002EA94, "SLUS_005.10");
     matrix = video_state.split_layout != 0 && object->rigid.object.id == -1 ? &camera_view.saved_view[0] : &camera_view.view;
+#if USE_NET
+    if (input_players_active())
+    {
+        matrix_inverse(&object->rigid.object.matrix, &aim);
+        if (object->rigid.object.flags & 0x20000000)
+        {
+            for (axis = 0; axis < 3; ++axis)
+            {
+                aim.m[0][axis] = -aim.m[0][axis];
+                aim.m[2][axis] = -aim.m[2][axis];
+            }
+            aim.t[0] = 0u - aim.t[0];
+            aim.t[2] = 0u - aim.t[2];
+        }
+        matrix = &aim;
+    }
+#endif
     memcpy(&gte_word0, ((const uint8 *)matrix), sizeof(gte_word0));
     memcpy(&gte_word1, (const uint8 *)matrix + 4, sizeof(gte_word1));
     xport_gte_write_control(0, gte_word0);
@@ -728,7 +800,15 @@ void vehicle_update_auto_target(VEHICLE *object, uint32 clear)
     {
         sint32 span, horizontal, depth;
         candidate = node->object;
-        if (candidate != &object->rigid.object && candidate->kind != 3 && (candidate->flags & 0x4000) != 0 && (candidate->id > 0 || (sint8)match_state.mode == 3))
+        if (candidate != &object->rigid.object && candidate->kind != 3 && (candidate->flags & 0x4000) != 0 &&
+#if USE_NET
+            (!input_players_active() || candidate->kind != 2 || candidate->counter) &&
+#endif
+            (candidate->id > 0 || (sint8)match_state.mode == 3
+#if USE_NET
+             || input_players_active()
+#endif
+                 ))
         {
             control_transform_pos(candidate->pos.v, t.v);
             span = t.y >> 10;
@@ -895,7 +975,7 @@ static uint32 vehicle_ai_fire_campaign_target(VEHICLE *object)
     callback = weapon->handler;
     result = callback != 0 ? object_event(callback, weapon, 11, &owner_event) : 0;
     delta = random_next() << 7;
-    delta *= 2 - ((sint8)game_options.difficulty);
+    delta *= 2 - ((sint8)game_difficulty());
     weapon->id = result + ((sint32)delta >> 15);
     object_ref_set(&object->target, &object->rigid.object, saved_target.object);
     object_ref_clear(&saved_target);
@@ -1184,7 +1264,15 @@ static OBJECT *vehicle_cycle_target(VEHICLE *object, OBJECT *prev)
     while (next != 0)
     {
         candidate = node->object;
-        if (candidate != &object->rigid.object && candidate->kind != 3 && (candidate->flags & 0x4000) != 0 && (candidate->id > 0 || (sint8)match_state.mode == 3))
+        if (candidate != &object->rigid.object && candidate->kind != 3 && (candidate->flags & 0x4000) != 0 &&
+#if USE_NET
+            (!input_players_active() || candidate->kind != 2 || candidate->counter) &&
+#endif
+            (candidate->id > 0 || (sint8)match_state.mode == 3
+#if USE_NET
+             || input_players_active()
+#endif
+                 ))
         {
             src_pos.x = object->rigid.object.matrix.t[0];
             src_pos.y = object->rigid.object.matrix.t[1];
@@ -1211,6 +1299,18 @@ static OBJECT *vehicle_cycle_target(VEHICLE *object, OBJECT *prev)
 static void vehicle_update_ai(VEHICLE *object)
 {
     FUNCTION_MARKER(0x80023940, "SLUS_005.10");
+#if USE_NET
+    if (input_players_active() && object->rigid.object.state >= VEHICLE_AI_DRIVE_STRAIGHT && object->rigid.object.state <= VEHICLE_AI_SEEK_RESOURCE && object->target.object == NULL)
+    {
+        vehicle_update_auto_target(object, 1);
+        if (object->target.object == NULL)
+        {
+            object->controls.steering = 0;
+            object->controls.throttle = 0;
+            return;
+        }
+    }
+#endif
     switch (object->rigid.object.state)
     {
         case VEHICLE_AI_DRIVE_STRAIGHT:
@@ -1255,7 +1355,7 @@ static sint32 vehicle_update_callback(OBJECT *base, uint32 reason, const OBJECT_
     PAD_INPUT *player_state;
     const TERRAIN_SURFACE *surface;
     uint32 channel, kind;
-    uint32 count, timer, val, cur, player;
+    uint32 count, timer, val, cur;
     const OBJECT_HANDLER *target;
     char message[64];
     FUNCTION_MARKER(0x8002E2BC, "SLUS_005.10");
@@ -1280,7 +1380,7 @@ static sint32 vehicle_update_callback(OBJECT *base, uint32 reason, const OBJECT_
     if (object->rigid.object.id < 0)
     {
         surface = terrain_surface_at(object->rigid.object.matrix.t[0], object->rigid.object.matrix.t[2]);
-        player_state = &pad_input[(uintptr) ~(uint32)object->rigid.object.id];
+        player_state = input_player(~(uint32)object->rigid.object.id);
         if ((sint16)surface->properties[3] == 7)
         {
             object->rigid.vel.x = -object->rigid.vel.x;
@@ -1353,11 +1453,7 @@ static sint32 vehicle_update_callback(OBJECT *base, uint32 reason, const OBJECT_
             if (object->rigid.object.id < 0)
             {
                 vehicle_message(message, object->controls.combo_count);
-                if (video_state.split_layout != 0)
-                    player = -object->rigid.object.id;
-                else
-                    player = 0;
-                hud_message_center(player, message);
+                hud_message_player(object->rigid.object.id, message);
                 vehicle_play_voice(object);
             }
             object->controls.combo_total += object->controls.combo_count;
@@ -1394,7 +1490,7 @@ uint32 vehicle_play_voice(const VEHICLE *object)
     bank = res->sound_bank;
     XASSERT(character < VEHICLE_VARIANT_COUNT);
 
-    return audio_start_effect(voice, bank, samples[character]);
+    return audio_vehicle_effect(object, voice, bank, samples[character]);
 }
 
 uint32 vehicle_schedule_ai(void)
@@ -1418,7 +1514,11 @@ uint32 vehicle_schedule_ai(void)
     FOLLOW_CAMERA *victory_camera;
     VECTOR3 target_pos, object_pos;
     FUNCTION_MARKER(0x80023D00, "SLUS_005.10");
-    limit = (match_state.cheats & 0x1000) != 0 ? 3 : ((sint8)game_options.difficulty != 0 ? 2 : 1);
+    limit = (match_state.cheats & 0x1000) != 0 ? 3 : ((sint8)game_difficulty() != 0 ? 2 : 1);
+#if USE_NET
+    if (online_game_active())
+        limit = NET_SESSION_CAPACITY;
+#endif
     state = ((sint8)match_state.mode);
     game_flow.npc_ticks += 1;
     if (state == 1 || state == 4)
@@ -1492,7 +1592,19 @@ uint32 vehicle_schedule_ai(void)
         }
         if ((uint32)object->rigid.object.state == 1 || (uint32)object->rigid.object.state == 4)
             goto count_alive;
-        target = level_objects.player[PLAYER_SLOT_0];
+#if USE_NET
+        if (online_game_active())
+        {
+            target = online_game_target(&object->rigid.object);
+            if (target == NULL)
+            {
+                object_ref_clear(&object->target);
+                goto count_alive;
+            }
+        }
+        else
+#endif
+            target = level_objects.player[PLAYER_SLOT_0];
         target_pos.x = target->rigid.object.matrix.t[0];
         target_pos.y = target->rigid.object.matrix.t[1];
         target_pos.z = target->rigid.object.matrix.t[2];
@@ -1515,8 +1627,6 @@ uint32 vehicle_schedule_ai(void)
             else
                 target = level_objects.player[PLAYER_SLOT_0];
         }
-        else
-            target = level_objects.player[PLAYER_SLOT_0];
         object_ref_set(&object->target, &object->rigid.object, target != NULL ? &target->rigid.object : NULL);
         if (object->controls.throttle_limit * 3 / 4 < (sint32)(uint32)object->controls.throttle && (sint32)(uint32)object->speed < 457)
         {
@@ -1609,6 +1719,10 @@ uint32 vehicle_schedule_ai(void)
         }
     }
     free(candidates);
+#if USE_NET
+    if (online_game_active())
+        return result;
+#endif
     if (alive == 0)
     {
         result = match_result.ticks;
@@ -1631,7 +1745,7 @@ uint32 vehicle_schedule_ai(void)
                 target = vehicle_spawn_campaign(&campaign_pending_spawn);
                 object_activate(&target->rigid.object);
                 target->rigid.object.state = 1;
-                difficulty = ((sint8)game_options.difficulty);
+                difficulty = ((sint8)game_difficulty());
                 target->rigid.object.flags |= 0x40000;
                 if (difficulty != 0)
                 {

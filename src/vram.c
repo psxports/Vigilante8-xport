@@ -2,6 +2,7 @@
 
 #include "game.h"
 #include "vram.h"
+#include "psx_gpu.h"
 
 static VRAM_NODE *vram_root;
 
@@ -91,7 +92,7 @@ static VRAM_NODE *vram_split_y(VRAM_NODE *node, uint32 split)
 
 VRAM_NODE *vram_allocate(uint32 width, uint32 height, uint32 width_alignment, uint32 height_alignment, uint32 max_width, uint32 max_height)
 {
-    VRAM_NODE *node, *parent, *sibling;
+    VRAM_NODE *node, *parent, *sibling, *boundary = NULL;
     uint32 x;
     uint32 y;
     uint32 x_mask;
@@ -100,8 +101,28 @@ VRAM_NODE *vram_allocate(uint32 width, uint32 height, uint32 width_alignment, ui
     sint32 y_slack;
     uint32 val;
     uint32 negative;
+    sint32 palette_rows = 0;
     FUNCTION_MARKER(0x80018124, "SLUS_005.10");
     node = vram_root;
+#if USE_NET && GPU_VRAM_HEIGHT == 1024
+    if (input_players_active() && node != NULL && node->kind == 3 && node->area.h == 1024)
+    {
+        // separate single palettes from contiguous seventeen-row fog tables
+        if (node->child1->kind == 0)
+            vram_split_y(node->child1, 256);
+        if (node->child0->child1->kind == 0)
+            vram_split_y(node->child0->child1, 478);
+        palette_rows = width_alignment == 16 && height_alignment == 1 && max_height == 1;
+        if (palette_rows)
+        {
+            node = node->child0->child1;
+            node = height == 17 ? node->child1 : node->child0;
+        }
+        else
+            node = node->child1;
+        boundary = node->parent;
+    }
+#endif
     x_mask = width_alignment - 1;
     y_mask = height_alignment - 1;
     x_slack = max_width - width;
@@ -117,6 +138,11 @@ iteration:;
             goto backtrack;
         if (node->area.h < (sint32)height)
             goto backtrack;
+        if (palette_rows && node->area.h > (sint32)height)
+        {
+            vram_split_y(node, height);
+            node = node->child0;
+        }
         x = node->area.x;
         val = x_slack < (sint32)(x & x_mask);
         negative = 0 - x;
@@ -194,7 +220,7 @@ descend:
     goto out_of_vram;
 backtrack:
     parent = node->parent;
-    while (parent != NULL)
+    while (parent != boundary)
     {
         parent = node->parent;
         sibling = parent->child1;
@@ -204,7 +230,7 @@ backtrack:
         parent = node->parent;
     }
     node = node->parent;
-    if (node == 0)
+    if (node == boundary)
         goto out_of_vram;
     node = node->child1;
     if (node != 0)
@@ -262,6 +288,21 @@ void vram_initialize_playfield(uint32 clear)
     if (clear != 0)
         vram_clear();
     vram_destroy();
+#if USE_NET && GPU_VRAM_HEIGHT == 1024
+    if (input_players_active())
+    {
+        VRAM_NODE *playfield;
+        vram_root = vram_create_node(NULL, 0, 0, 0, 1024, 1024);
+        vram_split_y(vram_root, 512);
+        playfield = vram_root->child0;
+        vram_split_x(playfield, 320);
+        vram_split_y(playfield->child0, 480);
+        playfield->child0->child0->kind = 1;
+        vram_split_y(playfield->child1, 478);
+        vram_split_y(vram_root->child1, 256);
+        return;
+    }
+#endif
     vram_root = vram_create_node(NULL, 0, 0, 0, 1024, 512);
     vram_split_x(vram_root, 320);
     vram_split_y(vram_root->child0, 480);
